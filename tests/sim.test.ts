@@ -6,6 +6,7 @@ import { GROUPS, LIVERY, standOptions, TYPES } from '../lib/fleet.ts'
 import { CITIES } from '../lib/routes.ts'
 import type { Stand } from '../lib/types.ts'
 import { outlook, PERF, refSpeed } from '../lib/performance.ts'
+import { ends } from '../lib/wind.ts'
 
 const field = JSON.parse(readFileSync(new URL('../public/data/airfield.json', import.meta.url), 'utf8'))
 const seeded = (z: number) => () => (z = (z * 16807) % 2147483647) / 2147483647
@@ -90,4 +91,75 @@ test('small regional aircraft turn tighter, fly shorter circuits and use less ru
 })
 test('every type lands from every side without going around', () => {
   for (const type of Object.keys(PERF)) for (const end of ['23', '33L', '06R']) for (const deg of [20, 110, 200, 290]) { const { p, run } = one(end, { from: 0, kmh: 0 }, type, deg); assert.ok(run(() => p.mode === 'rollout' || p.around > 0), `${type} ${end} ${deg} ${p.mode}`); assert.equal(p.around, 0, `${type} ${end} ${deg}`) }
+})
+
+/** A departure rolling on runway 23, `at` metres from its start. */
+function rolling(at: number, v: number, stop = false) {
+  const t = one('23', { from: 226, kmh: 10 }), e = t.s.ground.ends['23']
+  const place = (p: Plane, d: number, speed: number, aborted: boolean) => Object.assign(p, { kind: 'dep', mode: 'takeoff', alt: 0, wps: [], x: e.t[0] + e.u[0] * d, y: e.t[1] + e.u[1] * d, a: e.phi, hdg: e.phi, v: speed, stop: aborted, plan: t.s.outlookFor({ ...p, kind: 'dep' }, '23') })
+  place(t.p, at, v, stop)
+  return { ...t, e, place }
+}
+test('an aborted takeoff ahead warns the aircraft rolling behind it', () => {
+  const { s, p, inner, place } = rolling(100, 20), front = clone(s, p, {})
+  place(front, 1500, 60, false); inner.contact(); assert.equal(p.warn, '')
+  place(front, 1500, 12, true); inner.contact(); assert.equal(p.warn, 'Runway occupied'); assert.ok(s.orders(p).some((o) => o.id === 'abort')); assert.ok(s.occupied('23', p))
+})
+test('an aborted takeoff behind does not warn the aircraft ahead', () => {
+  const { s, p, inner, place } = rolling(1500, 40), behind = clone(s, p, {})
+  place(behind, 100, 12, true); inner.contact(); assert.equal(p.warn, '')
+})
+test('an aborted takeoff never resumes by itself and leaves once there is a way off', () => {
+  const { s, p, inner } = rolling(300, 30, true), open = s as unknown as { dispatch(p: Plane, id: string, leaving: boolean): boolean }, real = open.dispatch
+  open.dispatch = () => false
+  for (let i = 0; i < 2400; i++) { inner.move(p, 0.25); assert.ok(p.mode === 'takeoff' && p.stop, `${p.mode} after ${i / 4} s`) }
+  assert.equal(p.v, 0); assert.equal(s.strikes, 0); open.dispatch = real
+  for (let i = 0; i < 2400 && p.mode === 'takeoff'; i++) inner.move(p, 0.25)
+  assert.equal(p.mode, 'taxi'); assert.equal(s.strikes, 0)
+})
+test('an aborted takeoff rolls on to the next exit when the nearest one is cut off', () => {
+  const { s, p, inner } = rolling(300, 30, true), open = s as unknown as { dispatch(p: Plane, id: string, leaving: boolean): boolean }, real = open.dispatch.bind(s), e = s.ground.ends['23']
+  open.dispatch = (q, id, leaving) => s.ground.along(e, [q.x, q.y]) > 1200 && real(q, id, leaving)
+  for (let i = 0; i < 1200 && p.mode === 'takeoff'; i++) inner.move(p, 0.25)
+  assert.equal(p.mode, 'taxi'); assert.equal(s.strikes, 0)
+})
+test('a taxiing aircraft stops for one that aborted on the runway it is entering', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
+  s.planes = [p]; s.assign(p, '23'); const r = p.route!, end = s.ground.point(r, r.len); p.d = r.len - 150; r.holds.forEach((h) => (h.clear = true))
+  const front = clone(s, p, { mode: 'takeoff', stop: true, route: null, x: end.p[0], y: end.p[1], v: 0, wait: 0 }); front.plan = s.outlookFor(front, '23')
+  for (let i = 0; i < 400; i++) { inner.move(p, 0.25); inner.contact() }
+  assert.equal(s.strikes, 0); assert.equal(p.block, front); assert.ok(p.v < 0.5)
+})
+test('an aborted aircraft and one taxiing on ahead of it do not wait for each other for ever', () => {
+  const { s, p, inner } = rolling(150, 0, true), e = s.ground.ends['23'], ids = [s.ground.exits(e)[0].i]
+  const q = clone(s, p, { mode: 'taxi', stop: false, plan: null, wait: 0, x: p.x + e.u[0] * 70, y: p.y + e.u[1] * 70, v: 0, d: 0 }); q.route = s.ground.build([q.x, q.y], ids, [[p.x, p.y]])
+  q.block = p; inner.move(p, 0.25); assert.equal(p.mode, 'taxi')
+})
+test('ground crew stay with an aircraft until it is clear of the one it is passing', () => {
+  const { s, p, run, inner } = one('23', { from: 226, kmh: 10 }); run(() => p.mode === 'taxi' && p.d > 200)
+  const q = clone(s, p, { x: p.x + 12, v: 0 }); p.tow = 0.1
+  for (let i = 0; i < 4; i++) { inner.move(p, 0.25); q.x = p.x + 12; q.y = p.y; inner.contact() }
+  assert.equal(s.strikes, 0); assert.ok(p.tow > 0)
+  q.x = p.x + 1000; inner.move(p, 0.25); assert.ok(p.tow <= 0)
+})
+test('a pushback ordered by the player does not inherit the arrival\'s penalties', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77)), p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
+  Object.assign(p, { around: 2, held: 60, paid: true }); s.assign(p, '23')
+  assert.equal(p.mode, 'taxi'); assert.deepEqual([p.kind, p.around, p.held, p.paid], ['dep', 0, 0, false])
+})
+test('the runway table, wind note and flight card agree on head and crosswind', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77)), w = s.weather; w.auto = false; w.set({ from: 300, kmh: 30, gust: 45 }); w.sky = 'clear'
+  const table = ends(field.runways, w.from, w.kmh, w.surface, w.gust)
+  for (const e of table) { const o = s.outlookFor(s.planes[0], e.id); assert.ok(Math.abs(e.cross - o.cross) < 0.01 && Math.abs(e.head - o.head) < 0.01, e.id) }
+  assert.match(s.flow.why, new RegExp(`Crosswind on 23 is ${Math.round(table.find((e) => e.id === '23')!.cross)} km/h`))
+})
+test('delays keep growing after midnight, as they do at noon', () => {
+  const late = (start: number) => {
+    const { s, p } = one('23', { from: 226, kmh: 10 }); s.hour = start; p.due = start + 0.15; p.late = 0
+    const inner = s as unknown as { nextArr: number; nextDep: number; move(p: Plane, dt: number): void }; inner.nextArr = inner.nextDep = 1e9
+    inner.move = () => {} // the aircraft stays put, so only the clock makes it later
+    for (let i = 0; i < 600; i++) s.step(0.05)
+    return p.late
+  }
+  assert.ok(late(12) > 20); assert.ok(Math.abs(late(23.9) - late(12)) < 0.01, `${late(23.9)} ${late(12)}`)
 })

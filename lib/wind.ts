@@ -16,12 +16,13 @@ export function components(from: number, speed: number, heading: number) {
   return { head: speed * Math.cos(d), cross: Math.abs(speed * Math.sin(d)) }
 }
 
-export function ends(runways: Runway[], from: number, speed: number, surface: Surface): EndWind[] {
+/** Headwind uses the steady wind and crosswind uses the gusts, the same as `outlook` in performance.ts. */
+export function ends(runways: Runway[], from: number, speed: number, surface: Surface, gust = speed): EndWind[] {
   return runways.flatMap((r) => {
     const dx = r.b.p[0] - r.a.p[0], dy = r.b.p[1] - r.a.p[1]
     const h = (Math.atan2(dx, -dy) / rad + 360) % 360
     return [[r.a.id, h] as const, [r.b.id, (h + 180) % 360] as const].map(([id, heading]) => {
-      const c = components(from, speed, heading)
+      const c = { head: components(from, speed, heading).head, cross: components(from, Math.max(speed, gust), heading).cross }
       return { id, heading, length: Math.hypot(dx, dy), ...c, ok: c.cross <= CROSS_LIMIT[surface] && c.head >= -TAIL_LIMIT }
     })
   })

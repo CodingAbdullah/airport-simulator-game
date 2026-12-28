@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { Sim } from '/root/pearson-tower/lib/sim.ts'
-import { TYPES } from '/root/pearson-tower/lib/fleet.ts'
-const f = JSON.parse(readFileSync('/root/pearson-tower/public/data/airfield.json','utf8')), secs=Number(process.argv[2]??900), seeds=(process.argv[3]??'1,2,3').split(',').map(Number)
+import { Sim } from '../../lib/sim.ts'
+import { TYPES } from '../../lib/fleet.ts'
+const f = JSON.parse(readFileSync(new URL('../../public/data/airfield.json', import.meta.url),'utf8')), secs=Number(process.argv[2]??900), seeds=(process.argv[3]??'1,2,3').split(',').map(Number)
 const agg: Record<string, number> = {}; const add=(k:string,n=1)=>agg[k]=(agg[k]??0)+n; const notes: string[]=[]
 for (const season of ['winter','spring','summer','fall'] as const) for (const seed of seeds) {
   let z = seed*104729 + season.length*977; const rnd = () => (z = (z*16807)%2147483647)/2147483647

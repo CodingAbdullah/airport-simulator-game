@@ -32,7 +32,7 @@ export default function AirfieldView() {
   const flow = sim?.flow ?? null, active = flow ? [...new Set([...flow.arrivals, ...flow.departures])] : [], w = sim?.weather
   Object.assign(live.current, { season, taxi, gates, active, phase, fast, sel: picked })
   const hour = sim?.hour ?? startAt, dark = darkness(hour, season), [up, down] = SUN[season], golden = Math.max(0, 1 - Math.min(Math.abs(hour - up), Math.abs(hour - down)) / 1.3)
-  const list = useMemo(() => (field && w ? ends(field.runways, w.from, w.kmh, w.surface) : []), [field, w, tick])
+  const list = useMemo(() => (field && w ? ends(field.runways, w.from, w.kmh, w.surface, w.gust) : []), [field, w, tick])
 
   const planRef = useRef(plan); planRef.current = plan
   const fresh = useCallback((f: Airfield, s: Season, h: number) => { const q = new Sim(f, s, h, Math.random, planRef.current); q.onSound = sound.play; simRef.current = q; if (scene.current) scene.current.sim = q; setSel(null); setTick((t) => t + 1); return q }, [])
