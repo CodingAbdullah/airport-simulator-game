@@ -1,0 +1,23 @@
+{
+  "name": "pearson-tower",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "test": "node --test tests/*.test.ts",
+    "data": "python3 scripts/build_data.py"
+  },
+  "dependencies": {
+    "next": "^16.5.3",
+    "phaser": "^4.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "typescript": "^7.1.2"
+  },
+  "type": "module"
+}
