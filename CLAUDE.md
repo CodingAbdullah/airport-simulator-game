@@ -17,7 +17,11 @@ Private air traffic control game for Abdullah, in the spirit of Airport Madness 
 - Coordinates are metres from the field centre (43.6767, -79.63), x east, y south. Headings in code are true, not magnetic.
 - `lib/` is plain TypeScript that also runs in Node, so imports use `.ts` and there are no constructor parameter properties.
 - Motion runs at 5x real time; a game day lasts 20 minutes.
-- Aircraft are drawn larger than life when zoomed out (`scaleOf` in `game/AirfieldScene.ts`). Contact always uses real size.
+- Aircraft are true to scale up close and only slightly enlarged from far out (`scaleOf` in `game/AirfieldScene.ts`). He asked for this: bigger ones looked pasted on. Contact always uses real size.
+- Runways and aircraft must stand out from the photo. `mute` in `game/mapPainter.ts` softens the photo, `runways` paints clean asphalt and markings over it, and `outlined` in `game/AirfieldScene.ts` gives each aircraft a thin dark rim. Make things clearer with contrast, not size.
+- Music (`game/music.ts`) is composed in code and played live. The Music and Sound buttons are in the top bar, and their settings are kept in the browser.
+- Traffic warnings fly a copy of each aircraft up to 65 motion seconds ahead (`course` in `lib/sim.ts`) and compare positions second by second (`meets`). `course` must never change the real aircraft or use up random numbers.
+- `waitsFor` in `lib/sim.ts` says who a stopped aircraft is waiting for, including someone on the runway it is holding short of. `knot` follows it to find standoffs, which ground crew then break.
 - Crosswind always uses the gusts and headwind the steady wind, in both `ends` (`lib/wind.ts`) and `outlook` (`lib/performance.ts`), so every panel shows the same figures.
 - An aborted takeoff stays in mode `takeoff` with `stop` set until it taxis off. Code that asks what is blocking a runway must include it (`inTheWay` in `lib/sim.ts`).
 - Lines in `lib/sim.ts` are long and hold many statements: put comments on their own line, never at the end of a statement. Do not reformat unless asked.
@@ -28,13 +32,14 @@ Private air traffic control game for Abdullah, in the spirit of Airport Madness 
 Needs Node.js 22.18 or later.
 - `npm install`, then `npm run dev` for http://localhost:3000.
 - `npm run build` writes a static site to `out/`. It type-checks every `.ts` file, including `scripts/` and `tests/`, so a bad import in any of them breaks the build.
-- `npm test` (34 tests) and `npx tsc --noEmit`.
-- `node scripts/checks/soak.ts 900 1,2,3` simulates 15-minute shifts in all four seasons for each seed and lists strikes and stuck aircraft. Run it after changing `lib/sim.ts` or `lib/taxi.ts`; fixes there can cause new jams that the tests miss.
+- `npm test` (46 tests) and `npx tsc --noEmit`.
+- `node scripts/checks/soak.ts 900 1,2,3` simulates 15-minute shifts in all four seasons for each seed and lists strikes, short warnings, jams and stuck aircraft. The simulated player turns arrivals away when warned. Run it after changing `lib/sim.ts` or `lib/taxi.ts`; fixes there can cause new jams that the tests miss.
 - The Python files in `scripts/checks/` drive Chrome with Playwright and `ship.sh` builds the online copy. Their paths still point at the earlier Linux workspace and need editing.
 
 ## Known problems
-- Aircraft still get stuck taxiing in long simulated shifts, sometimes as a jam of ten or more (summer, seed 5, near the 06L end).
-- Collisions in the air can still come with under 4 seconds of warning, mostly between aircraft turning or going around: 4 in 24 simulated shifts (seeds 1 to 6). The same shifts had no collisions on the ground.
+- In 36 simulated shifts (seeds 1 to 9) there were no collisions and no jams, down from 3 and 23. The simulated player is simple, so a real player can still find new ones.
+- Departures can still queue for up to about three minutes at a busy runway: the simulation flagged 60 long waits (32 before). In the same shifts 1641 aircraft landed (1335 before) but 1013 departed (1107 before).
+- Nobody has reviewed the music by ear.
 - The Brampton side of the map is blurrier (satellite imagery; the city photo server was down).
 - Engine sounds are synthesized and nobody has reviewed them by ear.
 - Taxiways follow a 2013 survey.

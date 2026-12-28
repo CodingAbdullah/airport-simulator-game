@@ -52,8 +52,8 @@ export class AirfieldScene extends Phaser.Scene {
     for (const c of this.cars) { c.img.setScale(car); c.lamp.setScale(car) }
   }
 
-  /** Drawn size: to scale up close, enlarged from far out so moving aircraft stay readable. */
-  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = p.mode === 'gate' ? 8 + t.len * 0.2 : air ? 36 + t.len * 0.62 : 21 + t.len * 0.44, want = Phaser.Math.Clamp(px / (t.len * z), 1, p.mode === 'gate' ? 1.65 : 14), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
+  /** Drawn size: true to scale up close, and only as much larger from far out as it takes to stay readable. */
+  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = p.mode === 'gate' ? 5 + t.len * 0.14 : air ? 12 + t.len * 0.26 : 7 + t.len * 0.19, want = Phaser.Math.Clamp(px / (t.len * z), 1, p.mode === 'gate' ? 1.4 : 7), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
   private grown = new Map<number, number>(); private lastZoom = 0
 
   /** Barriers, crews and machines on closed runways and taxiways, or plows when it is snowing. */
@@ -91,12 +91,12 @@ export class AirfieldScene extends Phaser.Scene {
     const sim = this.sim, seen = new Set<number>(), g = this.nav, z = this.cameras.main.zoom; g.clear(); if (!sim) return
     for (const p of sim.planes) {
       seen.add(p.id); let c = this.craft.get(p.id); if (c && c.p !== p) { c.img.destroy(); c.shadow.destroy(); this.grown.delete(p.id); c = undefined }
-      if (!c) { const key = `${p.airline}-${p.type}`; if (!this.textures.exists(key)) { let art = paintPlane(p.airline, p.type, ART); this.textures.addCanvas(key, art); this.textures.addCanvas(key + '-s', silhouette(art)); for (let n = 1; n < 4; n++) { art = halve(art); this.textures.addCanvas(`${key}-${n}`, art); this.textures.addCanvas(`${key}-s-${n}`, silhouette(art)) } } c = { p, shadow: this.add.image(0, 0, key + '-s'), img: this.add.image(0, 0, key) }; this.craft.set(p.id, c) }
+      if (!c) { const key = `${p.airline}-${p.type}`; if (!this.textures.exists(key)) { let art = paintPlane(p.airline, p.type, ART); this.textures.addCanvas(key, outlined(art)); this.textures.addCanvas(key + '-s', silhouette(art)); for (let n = 1; n < 6; n++) { art = halve(art); this.textures.addCanvas(`${key}-${n}`, outlined(art, n)); this.textures.addCanvas(`${key}-s-${n}`, silhouette(art)) } } c = { p, shadow: this.add.image(0, 0, key + '-s'), img: this.add.image(0, 0, key) }; this.craft.set(p.id, c) }
       const k = this.scaleOf(p), off = 3.5 * k + p.alt * 0.32, d = p.alt > 0 ? 20 + p.alt / 1000 : 10
       // smaller copies of the artwork keep edges smooth when an aircraft is drawn far below full size
-      const lod = Phaser.Math.Clamp(Math.floor(Math.log2(ART / Math.max(0.01, k * z)) + 0.1), 0, 3), art = ART / 2 ** lod, name = `${p.airline}-${p.type}`, tag = lod ? `-${lod}` : ''; if (c.img.texture.key !== name + tag) { c.img.setTexture(name + tag); c.shadow.setTexture(`${name}-s${tag}`) }
+      const lod = Phaser.Math.Clamp(Math.floor(Math.log2(ART / Math.max(0.01, k * z)) + 0.1), 0, 5), art = ART / 2 ** lod, name = `${p.airline}-${p.type}`, tag = lod ? `-${lod}` : ''; if (c.img.texture.key !== name + tag) { c.img.setTexture(name + tag); c.shadow.setTexture(`${name}-s${tag}`) }
       c.img.setPosition(p.x, p.y).setRotation(p.hdg).setScale(k / art).setTint(tint).setDepth(d)
-      c.shadow.setPosition(p.x + off, p.y + off * 1.15).setRotation(p.hdg).setScale(k / art).setAlpha(0.42 * Math.max(0.35, 1 - p.alt / 1600)).setDepth(p.alt > 0 ? 15 : 9)
+      c.shadow.setPosition(p.x + off, p.y + off * 1.15).setRotation(p.hdg).setScale(k / art).setAlpha(0.55 * Math.max(0.35, 1 - p.alt / 1600)).setDepth(p.alt > 0 ? 15 : 9)
       if (this.state.dark > 0.2 && p.mode !== 'gate') {
         const t = TYPES[p.type], h = (t.span / 2) * k, r = Math.max(1.3 / z, 0.7 * k), ux = Math.cos(p.hdg), uy = Math.sin(p.hdg), back = t.len * 0.12 * k, dot = (x: number, y: number, color: number, q = 1) => { g.fillStyle(color, 0.25); g.fillCircle(x, y, r * 2.6 * q); g.fillStyle(color, 1); g.fillCircle(x, y, r * q) }
         dot(p.x + uy * h - ux * back, p.y - ux * h - uy * back, 0xff4b3e); dot(p.x - uy * h - ux * back, p.y + ux * h - uy * back, 0x4dff8f); dot(p.x - (ux * t.len * k) / 2, p.y - (uy * t.len * k) / 2, 0xffffff, 0.8)
@@ -111,7 +111,7 @@ export class AirfieldScene extends Phaser.Scene {
     this.onFrame(ms)
     const s = this.state, dt = s.paused ? 0 : Math.min(ms, 60) / 1000 * s.speed * (MOTION / 2), h = s.hour
     const rush = Math.exp(-((h - 8) ** 2) / 3) + Math.exp(-((h - 17) ** 2) / 5), share = Math.min(1, 0.16 + 0.36 * Number(h > 6 && h < 22) + 0.5 * rush)
-    const pace = (1 - 0.45 * rush) * (s.snowing ? 0.55 : s.raining ? 0.85 : 1), view = this.cameras.main.worldView, dim = Math.round(255 - 150 * s.dark), tint = Phaser.Display.Color.GetColor(dim, dim, Math.min(255, dim + 14))
+    const pace = (1 - 0.45 * rush) * (s.snowing ? 0.55 : s.raining ? 0.85 : 1), view = this.cameras.main.worldView, dim = Math.round(255 - 95 * s.dark), tint = Phaser.Display.Color.GetColor(dim, dim, Math.min(255, dim + 14))
     for (const c of this.cars) {
       const { p, cum, len } = c.path
       c.d += c.dir * c.v * pace * dt; if (c.d > len) c.d -= len; if (c.d < 0) c.d += len
@@ -141,3 +141,5 @@ export class AirfieldScene extends Phaser.Scene {
 
 function halve(src: HTMLCanvasElement) { const c = document.createElement('canvas'); c.width = Math.ceil(src.width / 2); c.height = Math.ceil(src.height / 2); const g = c.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, src.width / 2, src.height / 2); return c }
 function silhouette(src: HTMLCanvasElement) { const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const g = c.getContext('2d')!; g.drawImage(src, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#0a1218'; g.fillRect(0, 0, c.width, c.height); return c }
+/** A thin dark rim. Each size of the artwork (`n` halvings) gets its own: about a pixel and a half up close, fainter and finer on tiny aircraft so it does not swallow them. */
+function outlined(src: HTMLCanvasElement, n = 0) { const m = 3, rim = [1.5, 1.5, 1.3, 1, 0.7, 0.5][n], c = document.createElement('canvas'), dark = silhouette(src); c.width = src.width + m * 2; c.height = src.height + m * 2; const g = c.getContext('2d')!; g.globalAlpha = n > 2 ? 0.16 : 1; for (let i = 0; i < 12; i++) g.drawImage(dark, m + Math.cos((i * Math.PI) / 6) * rim, m + Math.sin((i * Math.PI) / 6) * rim); g.globalAlpha = 1; g.drawImage(src, m, m); if (n > 2) g.drawImage(src, m, m); return c }

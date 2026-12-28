@@ -53,6 +53,39 @@ export class MapPainter {
       const x0 = Math.max(0, Math.floor((X - s.x) / px)), y0 = Math.max(0, Math.floor((Y - s.y) / px)), x1 = Math.min(img.width, Math.ceil((X + v.w / v.z - s.x) / px)), y1 = Math.min(img.height, Math.ceil((Y + v.h / v.z - s.y) / px))
       if (x1 > x0 && y1 > y0) g.drawImage(img, x0, y0, x1 - x0, y1 - y0, s.x + x0 * px, s.y + y0 * px, (x1 - x0) * px, (y1 - y0) * px)
     }
+    this.mute(g, v); this.runways(g, v)
+  }
+
+  /** Softens the photo so the runways and aircraft are what the eye finds first. */
+  private mute(g: CanvasRenderingContext2D, v: View) {
+    g.save(); g.setTransform(v.dpr, 0, 0, v.dpr, 0, 0)
+    g.globalCompositeOperation = 'saturation'; g.globalAlpha = 0.2; g.fillStyle = '#808080'; g.fillRect(0, 0, v.w, v.h)
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = this.season === 'winter' ? 0.34 : 0.26; g.fillStyle = '#1d2b33'; g.fillRect(0, 0, v.w, v.h); g.restore()
+  }
+
+  /** Clean asphalt and paint over the photo's runways. Asphalt goes down for all of them first, so markings survive where two cross. */
+  private runways(g: CanvasRenderingContext2D, v: View) {
+    const px = 1 / v.z, all = this.field.runways.map((r) => { const L = Math.hypot(r.b.p[0] - r.a.p[0], r.b.p[1] - r.a.p[1]); return { r, L, a: Math.atan2(r.b.p[1] - r.a.p[1], r.b.p[0] - r.a.p[0]), wide: Math.max(r.width, px * 4) } })
+    const each = (draw: (o: (typeof all)[number]) => void) => { for (const o of all) { g.save(); g.translate(o.r.a.p[0], o.r.a.p[1]); g.rotate(o.a); draw(o); g.restore() } }
+    g.save()
+    each(({ L, wide }) => { const m = Math.max(5, px * 1.5); g.fillStyle = '#e8eef0'; g.globalAlpha = 0.5; g.fillRect(-m, -wide / 2 - m, L + m * 2, wide + m * 2) })
+    g.globalAlpha = 1; each(({ L, wide }) => { g.fillStyle = '#2b3135'; g.fillRect(0, -wide / 2, L, wide) })
+    g.fillStyle = '#f7f9f8'
+    each(({ r, L, wide }) => {
+      const edge = Math.max(1.2, px * 0.9), mid = Math.max(1.2, px * 1.1), dash = Math.max(36, px * 7)
+      for (const k of [-1, 1]) g.fillRect(0, k * (wide / 2 - edge * 1.4) - edge / 2, L, edge)
+      const from = r.a.displaced + 130, to = L - r.b.displaced - 130; for (let s = from; s < to; s += dash * 1.7) g.fillRect(s, -mid / 2, Math.min(dash, to - s), mid)
+      if (v.z < 0.12) return
+      for (const [e, end] of [[r.a, 0], [r.b, 1]] as const) {
+        g.save(); if (end) { g.translate(L, 0); g.rotate(Math.PI) }
+        // threshold bars, number, then touchdown blocks, all read by an aircraft landing at this end
+        for (let i = 0; i < 6; i++) for (const k of [-1, 1]) g.fillRect(e.displaced + 6, k * (4 + i * 3.6) - 0.9, 34, 1.8)
+        for (const k of [-1, 1]) g.fillRect(e.displaced + 300, k * 11 - 3, 45, 6)
+        g.translate(e.displaced + 78, 0); g.rotate(Math.PI / 2); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 30px "Overpass", Arial, sans-serif'
+        const letter = e.id.replace(/[0-9]/g, ''); g.fillText(e.id.replace(/[A-Z]/g, ''), 0, letter ? -13 : 0); if (letter) g.fillText(letter, 0, 17); g.restore()
+      }
+    })
+    g.restore()
   }
 
   paintLabels(g: CanvasRenderingContext2D, v: View, opt: { taxi: boolean; gates: boolean }) { this.begin(g, v); this.labels(g, v, opt) }

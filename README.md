@@ -20,6 +20,7 @@ Then open http://localhost:3000. `npm test` checks the flight, wind and strike r
 - `lib/performance.ts` works out landing and takeoff distances from weight, wind and surface
 - `lib/weather.ts` and `lib/routes.ts` hold weather patterns and city pairs
 - `game/engines.ts` makes engine and tyre sounds by aircraft size
+- `game/music.ts` composes and plays the background music
 - `game/hud.ts` draws tags, routes and the drag line
 - `lib/wind.ts` picks runways from the wind
 - `scripts/build_data.py` rebuilds `public/data` from the survey files (`npm run data`)

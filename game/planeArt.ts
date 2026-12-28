@@ -13,7 +13,7 @@ export function paintPlane(airline: string, type: string, s: number): HTMLCanvas
   const wings = () => {
     for (const k of [-1, 1]) {
       const grad = g.createLinearGradient(wingX, 0, wingX - rootC - back, 0)
-      grad.addColorStop(0, '#eef1f2'); grad.addColorStop(0.16, wing); grad.addColorStop(1, '#9aa2a8')
+      grad.addColorStop(0, '#eef1f2'); grad.addColorStop(0.16, wing); grad.addColorStop(1, '#b7bfc4')
       g.fillStyle = l.wing ?? grad
       path([[wingX, 0], [wingX - back, k * H], [wingX - back - tipC, k * H], [wingX - rootC * 1.02 - back * (t.prop ? 0 : 0.34), k * H * 0.36], [wingX - rootC * 1.12, 0]]); g.fill()
       g.strokeStyle = '#6d767c'; g.lineWidth = 0.14; g.stroke()

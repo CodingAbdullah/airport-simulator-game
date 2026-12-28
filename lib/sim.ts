@@ -11,6 +11,8 @@ export const MOTION = 5
 const CLOCK = 24 / 1200, G = 9.81
 export const RADAR = 25000
 const FINAL = 6500, WIDE = 3500, PATTERN = 900
+/** How far ahead conflicts are looked for, in seconds of motion: 13 seconds on the player's clock. */
+const LOOK = 65
 export type Mode = 'gate' | 'taxi' | 'lined' | 'takeoff' | 'climb' | 'inbound' | 'final' | 'around' | 'rollout' | 'off'
 export type Plane = {
   id: number; airline: string; type: string; no: string; tag: string; tonnes: number; kind: 'arr' | 'dep'; mode: Mode
@@ -277,7 +279,7 @@ export class Sim {
         // aborted, and even the last exit has no way off yet: stay put and keep asking
         if (p.stop && p.wait > 0) { p.v = 0; if ((p.wait -= dt) <= 0 && !this.dispatch(p, p.rw, false)) p.wait = 5; break }
         // stopped facing a taxiing aircraft that is waiting for this one: taxi clear, so the queue rules can sort them out
-        if (p.stop && p.v === 0 && this.planes.some((q) => q.mode === 'taxi' && q.block === p) && this.inFront(p) && this.dispatch(p, p.rw, false)) break
+        if (p.stop && p.v === 0 && this.planes.some((q) => q.mode === 'taxi' && this.waitsFor(q) === p) && this.inFront(p) && this.dispatch(p, p.rw, false)) break
         if (p.stop && p.v < 26 && this.inFront(p)) { p.v = Math.max(0, p.v - o.brake * 1.3 * dt); this.runwayMove(p, dt); break }
         if (p.stop) { p.v = p.v < 12 ? Math.min(12, p.v + dt) : Math.max(12, p.v - o.brake * dt); this.runwayMove(p, dt); if (s > e.L + 90) { this.offEnd(p, 'ran off the end of'); break } if (p.v <= 12.1 && p.v > 1) { const l = this.ground.exits(e).filter((q) => q.s > s + 30), x = l.find((q) => !this.blocked(p, q.i)); if (!x && l[0]?.s - s < 140) p.v = 0; if (x) { p.exit = x; if (x.s - s < 60 && !this.dispatch(p, p.rw, false) && !l.some((q) => q.s > x.s + 5 && !this.blocked(p, q.i))) { p.v = 0; p.wait = 5 } } } break }
         p.v += (o.accel / (0.93 + 0.14 * p.luck)) * dt; if (p.veer && p.v > lift * 0.6) p.a = wrap(p.a + p.veer * 0.02 * dt); this.runwayMove(p, dt); p.hdg = p.a
@@ -291,15 +293,27 @@ export class Sim {
   private blocked(me: Plane, node: number) { const n = this.ground.nodes[node].p; return this.planes.some((q) => q !== me && q.mode === 'taxi' && q.v < 6 && Math.hypot(q.x - n[0], q.y - n[1]) < 95 + TYPES[me.type].len * 0.3) }
   /** Room to get fully clear on the far side before entering a runway. */
 private room(p: Plane, h: { d: number }): Plane | null { const r = p.route!; for (let d = h.d + 150; d < Math.min(r.len, h.d + 270); d += 20) { const n = this.ground.point(r, d).p, q = this.planes.find((z) => z !== p && z.mode === 'taxi' && z.v < 4 && Math.hypot(z.x - n[0], z.y - n[1]) < 34); if (q) return q } return null }
+  /** Who a stopped aircraft is waiting for: the one in its way, or one stopped on or only just across the runway it is holding short of. */
+  private waitsFor(p: Plane): Plane | null {
+    if (p.block || p.mode !== 'taxi' || p.hold || p.v > 0.5) return p.block
+    const h = this.nextHold(p); if (!h || h.clear || h.d - p.d > TYPES[p.type].len * 0.3 + 20) return null
+    return this.planes.find((q) => q !== p && (q.mode === 'taxi' || (q.mode === 'takeoff' && q.stop)) && q.v < 0.5 && (this.fouls(q, h.k, p) || this.midCrossing(q, h.k))) ?? null
+  }
   /** True when a queue has closed on itself and nobody in it can move. */
-  private knot(p: Plane) { let q: Plane | null = p.block; for (let n = 0; q && n < 30; n++) { if (q === p) return true; if (q.hold || q.v > 1) return false; q = q.block } return false }
+  private knot(p: Plane) { let q = this.waitsFor(p); for (let n = 0; q && n < 30; n++) { if (q === p) return true; if (q.hold || q.v > 1) return false; q = this.waitsFor(q) } return false }
   /** A taxiing aircraft has been let across and is not clear yet. */
-  crossing(id: string, me?: Plane) { const k = this.ground.ends[id].k; return this.planes.some((q) => q !== me && q.mode === 'taxi' && q.route!.holds.some((h) => h.k === k && h.clear && !h.line && q.d < h.d + 175 && (q.d > h.d + 12 || (q.v > 1 && q.d > h.d - 95)))) }
+  crossing(id: string, me?: Plane) { const k = this.ground.ends[id].k; return this.planes.some((q) => q !== me && this.midCrossing(q, k)) }
+  private midCrossing(q: Plane, k: number) { return q.mode === 'taxi' && q.route!.holds.some((h) => h.k === k && h.clear && !h.line && q.d < h.d + 175 && (q.d > h.d + 12 || (q.v > 1 && q.d > h.d - 95))) }
   /** Sitting on or crawling along a runway, including after an aborted takeoff. */
   private inTheWay(q: Plane) { return ['taxi', 'lined', 'rollout', 'off'].includes(q.mode) || (q.mode === 'takeoff' && q.stop) }
+  /** Near enough to a runway's centreline for `p` to hit it when passing: farther out for a pair of big aircraft than for small ones. */
+  private fouls(q: Plane, k: number, p?: Plane, least = 34, extra = 5) { const a = TYPES[q.type], b = p && TYPES[p.type]; return k in this.ground.near([q.x, q.y], b ? Math.max(least, (a.len + a.span + b.len + b.span) * 0.17 + 8) : least, extra) }
   /** Someone is on this runway who is not moving out of the way at speed. */
-  occupied(id: string, me?: Plane) { const e = this.ground.ends[id]; return this.planes.some((q) => q !== me && q.alt < 5 && this.inTheWay(q) && e.k in this.ground.near([q.x, q.y], 34, 5)) }
+  /** Someone is in the way on the ground. Once `me` is lined up, only traffic farther along matters. */
+  occupied(id: string, me?: Plane) { const e = this.ground.ends[id], from = me?.mode === 'lined' ? this.ground.along(e, [me.x, me.y]) : -1e9; return this.planes.some((q) => q !== me && q.alt < 5 && this.inTheWay(q) && this.ground.along(e, [q.x, q.y]) > from && this.fouls(q, e.k, me)) }
   /** A runway is busy when something is landing, rolling or lined up on it. */
+  /** Nobody is using the runway, and the spot where `p` lines up is clear of everyone on the ground. */
+  private canLineUp(p: Plane, k: number) { const n = this.ground.point(p.route!, p.route!.len).p; return !this.busy(k, p, 2600) && !this.planes.some((q) => q !== p && q.alt < 5 && q.mode !== 'gate' && Math.hypot(q.x - n[0], q.y - n[1]) < (TYPES[p.type].len + TYPES[p.type].span + TYPES[q.type].len + TYPES[q.type].span) * 0.17 + 4) }
   busy(k: number, me?: Plane, far = 4000) { return this.planes.some((q) => q !== me && q.rw && this.ground.ends[q.rw].k === k && (q.mode === 'takeoff' || (q.mode === 'lined' && q.go) || q.mode === 'rollout' || (q.mode === 'final' && this.rel(q.x, q.y, this.ground.ends[q.rw]).s < far) || (q.mode === 'climb' && q.alt < 60))) }
   private taxi(p: Plane, dt: number) {
     const r = p.route!, h = this.nextHold(p), len = TYPES[p.type].len; let lim = 1e9; p.block = null
@@ -313,14 +327,17 @@ private room(p: Plane, h: { d: number }): Plane | null { const r = p.route!; for
     if (towed && p.tow <= 0 && this.planes.some((q) => q !== p && q.mode === 'taxi' && Math.hypot(q.x - p.x, q.y - p.y) < this.touch(p, q) * 1.3)) p.tow = 0.01
     if (p.tow <= 0 && !back) for (const q of this.planes) {
       if (q === p || (q.mode !== 'taxi' && q.mode !== 'lined' && !(q.mode === 'takeoff' && q.stop)) || Math.hypot(q.x - p.x, q.y - p.y) > 230) continue
-      const wide = 7 + (TYPES[p.type].span + TYPES[q.type].span) * 0.25; let first = -1, best = 1e9, close = 0
-      for (let s = 12; s < 160 && p.d + s < r.len + 12; s += 12) { const n = this.ground.point(r, Math.min(r.len, p.d + s)).p, d = Math.hypot(n[0] - q.x, n[1] - q.y); if (d < wide && first < 0) first = s; if (d < best) { best = d; close = s } else if (first >= 0) break }
+      // lining up needs the wider runway clearance used in touch()
+      const wide = 7 + (TYPES[p.type].span + TYPES[q.type].span) * 0.25, onto = Math.max(wide, (len + TYPES[p.type].span + TYPES[q.type].len + TYPES[q.type].span) * 0.17 + 4); let first = -1, best = 1e9, close = 0
+      for (let s = 12; s < 160 && p.d + s < r.len + 12; s += 12) { const n = this.ground.point(r, Math.min(r.len, p.d + s)).p, d = Math.hypot(n[0] - q.x, n[1] - q.y); if (d < (p.kind === 'dep' && p.d + s > r.len - 40 ? onto : wide) && first < 0) first = s; if (d < best) { best = d; close = s } else if (first >= 0) break }
       if (first < 0) continue
       const same = Math.cos(q.a - p.a) > 0.6, stop = Math.max(0, same ? close - (len + TYPES[q.type].len) / 2 - 14 : first - len / 2 - 10)
       if (stop < lim) { lim = stop; p.block = q }
     }
     p.wait = p.v < 0.5 && !back ? p.wait + dt : 0; if (p.v > 6) p.tries = 0
     if (p.block && p.v < 0.5 && this.knot(p)) { p.jam += dt; if (p.jam > 30) { p.jam = -20; const q = p.block; if (p.tries++ < 1 && this.reroute(p)) this.say(`${p.no} taking another route`); else { p.tries = 0; p.tow = 45; p.wait = 0; const h0 = this.nextHold(p); if (h0 && !h0.line && !this.busy(h0.k, p, 2600)) h0.clear = true; this.say(`Ground crew guiding ${p.no} past ${q.no}`) } } }
+    // two aircraft at the runway edge, each held short because of the other: guide in the one with space to line up
+    else if (!p.block && !back && p.v < 0.5 && h?.line && !h.clear && this.knot(p)) { p.jam += dt; if (p.jam > 30) { p.jam = -20; if (this.canLineUp(p, h.k)) { const q = this.waitsFor(p)!; h.clear = true; p.go = false; p.tow = 45; p.wait = 0; this.say(`Ground crew guiding ${p.no} past ${q.no}`) } } }
     else if (p.jam > 0 && !back) p.jam = 0
     const left = r.len - p.d, ahead = this.ground.point(r, Math.min(r.len, p.d + 45)).a, bend = Math.abs(wrap(ahead - p.a)), top = (back ? 2.4 : bend > 0.5 ? 7 : 14) * this.pace(p)
     const cap = Math.min(top, Math.sqrt(2 * 1.1 * Math.max(0, lim)), p.kind === 'arr' ? Math.max(1.2, Math.sqrt(1.1 * left)) : 14)
@@ -336,14 +353,39 @@ private room(p: Plane, h: { d: number }): Plane | null { const r = p.route!; for
   /** Beside a gate, wingtips are guided by ground crew, so those moments never count as contact. */
   private guided(p: Plane) { return p.mode === 'taxi' && !!p.route && (p.tow > 0 || p.d < p.route.push + 25 || (p.kind === 'arr' && p.route.len - p.d < 130)) }
   private touch(p: Plane, q: Plane) { return (TYPES[p.type].len + TYPES[p.type].span + TYPES[q.type].len + TYPES[q.type].span) * (p.mode === 'taxi' && q.mode === 'taxi' ? 0.145 : 0.17) }
-  /** Where an aircraft in the air will be, following its planned circuit. */
+  /** Where an aircraft on its takeoff or landing roll will be. */
   private ahead(p: Plane, t: number): [number, number, number] {
-    let x = p.x, y = p.y, left = (p.roll || p.v) * t, alt = Math.max(0, p.alt + clamp(p.vs, -8, 13) * Math.min(t, p.mode === 'inbound' && p.alt < PATTERN + 40 ? 8 : t))
+    let x = p.x, y = p.y, left = (p.roll || p.v) * t, alt = p.alt
     if (p.mode === 'takeoff') { const a = p.plan!.accel, lift = liftSpeed(p.type, p.tonnes) - p.plan!.head / 3.6, tl = Math.max(0, (lift - p.v) / a); left = p.stop ? p.v * t * 0.6 : p.v * t + 0.5 * a * Math.min(t, tl) ** 2 + a * tl * Math.max(0, t - tl); alt = p.stop ? 0 : Math.max(0, t - tl - 3) * PERF[p.type].climb }
     if (p.mode === 'rollout') { const e = this.ground.ends[p.rw], end = p.exit ? p.exit.s : e.L; left = Math.min(p.v * t - 0.5 * 1.8 * Math.min(t, p.v / 2.2) ** 2, Math.max(0, end - this.ground.along(e, [p.x, p.y]))); alt = 0 }
-    if (p.mode === 'inbound' || p.mode === 'final') { const e = this.ground.ends[p.rw]; for (const w of [...p.wps, this.at(e, FINAL * 0.6 * agility(p.type).circuit, 0), e.t]) { const d = Math.hypot(w[0] - x, w[1] - y); if (p.mode === 'final' && w !== e.t) continue; if (d >= left) return [x + ((w[0] - x) / d) * left, y + ((w[1] - y) / d) * left, alt]; left -= d; x = w[0]; y = w[1] } return [x, y, 0] }
     return [x + Math.cos(p.a) * left, y + Math.sin(p.a) * left, alt]
   }
+  private courses = new Map<number, { x: number; y: number; alt: number; plan: string; aim: Pt | null; at: [number, number, number][] }>()
+  /** Where an aircraft will be over the next LOOK seconds of motion, one point a second, by flying a copy of it. Shorter when it leaves the runway sooner. */
+  private course(p: Plane) {
+    const plan = `${p.mode} ${p.rw} ${p.stop}`, was = this.courses.get(p.id)
+    if (was && was.plan === plan && was.aim === p.aim && Math.hypot(was.x - p.x, was.y - p.y) < 60 && Math.abs(was.alt - p.alt) < 15) return was.at
+    const at: [number, number, number][] = [[p.x, p.y, p.alt]], flying = ['inbound', 'final', 'around', 'climb'].includes(p.mode)
+    // paid, so that a copy climbing away never scores
+    const q: Plane = { ...p, wps: [...p.wps], paid: true }, e = this.ground.ends[p.rw]
+    let landing = false
+    for (let t = 1; t <= LOOK; t++) {
+      if (!flying) { at.push(this.ahead(p, t)); continue }
+      const { s, o } = this.rel(q.x, q.y, e)
+      // the last stretch is worked out here, because touching down or going around for real has side effects
+      if (q.mode === 'final' && s < 1420) landing = true
+      if (landing) {
+        const next = s - q.v, down = s < -TOUCHDOWN
+        if (down) q.v -= 2
+        if (q.v < 25) break
+        [q.x, q.y] = this.at(e, next, o * 0.9); q.alt = down ? 0 : Math.max(0, Math.min(q.alt, (next + TOUCHDOWN) * 0.0524))
+      } else this.move(q, 1)
+      at.push([q.x, q.y, q.alt])
+    }
+    this.courses.set(p.id, { x: p.x, y: p.y, alt: p.alt, plan, aim: p.aim, at }); return at
+  }
+  /** Two courses that come close enough to need the controller. */
+  private meets(p: Plane, q: Plane) { const a = this.course(p), b = this.course(q); for (let t = 1; t < a.length && t < b.length; t++) if (Math.abs(a[t][2] - b[t][2]) < 95 && Math.hypot(a[t][0] - b[t][0], a[t][1] - b[t][1]) < 270) return true; return false }
   /** Where a taxiing aircraft will be in `t` seconds if nobody intervenes. */
   private later(p: Plane, t: number): Pt { const h = this.nextHold(p), r = p.route!; const go = Math.max(p.v, Math.min(12, p.v + t * 0.45)); let d = p.hold || (p.block && p.v < 1) ? p.d : p.d + go * t; if (h && (h.line || this.busy(h.k, p))) d = Math.min(d, Math.max(p.d, h.d - 12)); return this.ground.point(r, Math.min(r.len, d)).p }
   /** Any two aircraft that actually touch, in the air, on a runway or on a taxiway. */
@@ -361,15 +403,16 @@ private room(p: Plane, h: { d: number }): Plane | null { const r = p.route!; for
         if (p.block !== q && q.block !== p && !(p.block && p.v < 1) && !(q.block && q.v < 1)) { let a0: Pt = [p.x, p.y], b0: Pt = [q.x, q.y]; for (let t = 4; t <= 52; t += 4) { const a = this.later(p, t), b = this.later(q, t); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < t0 * 1.15) { const same = Math.cos(Math.atan2(a[1] - a0[1], a[0] - a0[0]) - Math.atan2(b[1] - b0[1], b[0] - b0[0])) > 0.75; if (!same && Math.hypot(a[0] - a0[0], a[1] - a0[1]) > 6 && Math.hypot(b[0] - b0[0], b[1] - b0[1]) > 6) p.warn = q.warn = 'Taxi conflict'; break } a0 = a; b0 = b } }
         continue
       }
-      const dx = p.x - q.x, dy = p.y - q.y, d = Math.hypot(dx, dy); if (d > 9000) continue
+      const dx = p.x - q.x, dy = p.y - q.y, d = Math.hypot(dx, dy); if (d > 14000) continue
       const h = Math.abs(p.alt - q.alt), touch = this.touch(p, q)
       if (d < touch && h < 14) { p.gone = q.gone = true; p.stand = q.stand = -1; if (p.alt < 30) { const k = Object.keys(this.ground.near([p.x, p.y], 90))[0]; if (k) this.closed[+k] = this.time + 45 } this.strike(p, `${p.no} and ${q.no} collided`); continue }
       const moving = (z: Plane) => z.mode !== 'taxi' && z.mode !== 'lined' && z.mode !== 'off'
-      if (moving(p) && moving(q) && d < 6000 && (p.alt > 40 || q.alt > 40 || p.rw !== q.rw)) for (let t = 5; t <= 65; t += 5) { const a = this.ahead(p, t), b = this.ahead(q, t); if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 270 && Math.abs(a[2] - b[2]) < 95) { p.warn = q.warn = 'Traffic conflict'; break } }
+      if (moving(p) && moving(q) && (p.alt > 40 || q.alt > 40 || p.rw !== q.rw) && this.meets(p, q)) p.warn = q.warn = 'Traffic conflict'
     } }
     for (const p of L) if (p.mode === 'final') { const e = this.ground.ends[p.rw], s = this.rel(p.x, p.y, e).s; if (s < 3600) { if (this.shut(p.rw)) p.warn = 'Runway closed'; else if (s < 2600 && this.outlookFor(p, p.rw).risk > 0.3 && !p.warn) p.warn = 'Wind over limits'
-      else if (L.some((q) => q !== p && ['lined', 'rollout', 'takeoff', 'taxi', 'off'].includes(q.mode) && (q.v < 45 || s < 1500) && e.k in this.ground.near([q.x, q.y], 40))) p.warn = 'Runway occupied' } }
-    for (const p of L) if (p.mode === 'takeoff' && !p.stop && !p.warn) { const e = this.ground.ends[p.rw], s = this.ground.along(e, [p.x, p.y]); if (L.some((q) => q !== p && q.alt < 5 && this.inTheWay(q) && this.ground.along(e, [q.x, q.y]) > s && e.k in this.ground.near([q.x, q.y], 40))) p.warn = 'Runway occupied' }
+      else if (L.some((q) => q !== p && ['lined', 'rollout', 'takeoff', 'taxi', 'off'].includes(q.mode) && (q.v < 45 || s < 1500) && this.fouls(q, e.k, p, 40, 30))) p.warn = 'Runway occupied' } }
+    for (const p of L) if (p.mode === 'takeoff' && !p.stop && !p.warn) { const e = this.ground.ends[p.rw], s = this.ground.along(e, [p.x, p.y]); if (L.some((q) => q !== p && q.alt < 5 && this.inTheWay(q) && this.ground.along(e, [q.x, q.y]) > s && this.fouls(q, e.k, p, 40, 30))) p.warn = 'Runway occupied' }
+    for (const id of this.courses.keys()) if (!L.some((p) => p.id === id)) this.courses.delete(id)
     for (const p of L) { if (p.warn) p.warnT = this.time; else if (old.get(p) && this.time - p.warnT < 1.2 && p.mode !== 'gate') p.warn = old.get(p)! }
   }
   private warned = false

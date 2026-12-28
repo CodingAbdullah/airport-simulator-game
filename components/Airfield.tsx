@@ -13,19 +13,22 @@ import Radar from './Radar'
 import FlightCard from './FlightCard'
 import { sound } from '../game/sound'
 import { engines } from '../game/engines'
+import { music } from '../game/music'
 
 type Phase = 'menu' | 'look' | 'play' | 'pause' | 'over'
 const SEASONS: Season[] = ['winter', 'spring', 'summer', 'fall']
 const STARTS = [{ n: 'Morning', h: 7 }, { n: 'Midday', h: 12 }, { n: 'Evening', h: 18 }, { n: 'Night', h: 23 }]
 const SUN: Record<Season, [number, number]> = { winter: [7.8, 16.8], spring: [6.6, 19.8], summer: [5.7, 21], fall: [7.3, 18.4] }
 const darkness = (h: number, s: Season) => { const [up, down] = SUN[s], d = h < 12 ? up - h : h - down; return Math.max(0, Math.min(1, d / 1.1 + 0.45)) }
+const recall = (k: string, d: number) => { try { return Number(localStorage.getItem(`pearson-tower-${k}`) ?? d) } catch { return d } }
+const keep = (k: string, v: number) => { try { localStorage.setItem(`pearson-tower-${k}`, String(v)) } catch {} }
 const readBest = () => { try { return Number(localStorage.getItem('pearson-tower-best')) || 0 } catch { return 0 } }
 
 export default function AirfieldView() {
   const box = useRef<HTMLDivElement>(null), map = useRef<HTMLCanvasElement>(null), lamps = useRef<HTMLCanvasElement>(null), names = useRef<HTMLCanvasElement>(null), hud = useRef<HTMLCanvasElement>(null), stage = useRef<HTMLDivElement>(null)
   const scene = useRef<AirfieldScene | null>(null), simRef = useRef<Sim | null>(null), refresh = useRef<() => void>(() => {}), view = useRef({ home: () => {}, zoom: (_: number) => {}, wide: () => {}, look: (_: Plane) => {} })
   const [field, setField] = useState<Airfield | null>(null), [error, setError] = useState(''), [ready, setReady] = useState(false), [tick, setTick] = useState(0)
-  const [phase, setPhase] = useState<Phase>('menu'), [season, setSeason] = useState<Season>('summer'), [startAt, setStartAt] = useState(12), [fast, setFast] = useState(1), [mute, setMute] = useState(false), [loud, setLoud] = useState(70), [plan, setPlan] = useState<Closures>('later')
+  const [phase, setPhase] = useState<Phase>('menu'), [season, setSeason] = useState<Season>('summer'), [startAt, setStartAt] = useState(12), [fast, setFast] = useState(1), [mute, setMute] = useState(false), [loud, setLoud] = useState(70), [tune, setTune] = useState(true), [tuneLoud, setTuneLoud] = useState(50), [recalled, setRecalled] = useState(false), [plan, setPlan] = useState<Closures>('later')
   const [sel, setSel] = useState<Plane | null>(null), [taxi, setTaxi] = useState(true), [gates, setGates] = useState(true), [best, setBest] = useState(0)
   const sim = simRef.current, live = useRef({ season, taxi, gates, active: [] as string[], phase, fast, sel }), picked = sel && sim?.planes.includes(sel) ? sel : null
 
@@ -77,6 +80,7 @@ export default function AirfieldView() {
         const wx = q.weather; Object.assign(s.state, { hour: q.hour, season: o.season, dark: darkness(q.hour, o.season), from: wx.from, wind: wx.kmh, snowing: wx.sky === 'snow', raining: wx.sky === 'rain', speed: o.fast, paused: o.phase === 'pause' || o.phase === 'over' })
         if (drag && !q.planes.includes(drag.p)) drag = null
         drawHud(hud.current!.getContext('2d')!, cam(), q, o.sel, drag, size, Math.min(2, devicePixelRatio || 1), still)
+        music.tick(sound.ac)
         engines.update(sound.ac, q, cam(), o.phase === 'play', o.sel, ms)
         if ((ui += ms) > 125) { ui = 0; measure(); setTick((t) => t + 1) }
       }
@@ -116,7 +120,9 @@ export default function AirfieldView() {
 
   const actives = active.join()
   useEffect(() => { refresh.current() }, [season, taxi, gates, actives, ready])
-  useEffect(() => { sound.mute = engines.mute = mute; engines.volume = loud / 100 }, [mute, loud])
+  useEffect(() => { setMute(recall('mute', 0) === 1); setLoud(recall('loud', 70)); setTune(recall('music', 1) === 1); setTuneLoud(recall('music-loud', 50)); setRecalled(true) }, [])
+  useEffect(() => { sound.mute = engines.mute = mute; engines.volume = loud / 100; music.on = tune; music.volume = tuneLoud / 100; if (recalled) { keep('mute', Number(mute)); keep('loud', loud); keep('music', Number(tune)); keep('music-loud', tuneLoud) } }, [mute, loud, tune, tuneLoud, recalled])
+  const flipSound = () => { sound.wake(); setMute(!mute) }, flipMusic = () => { sound.wake(); setTune(!tune) }
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.code === 'Space' && !(e.target as HTMLElement).closest('button,input')) { e.preventDefault(); setPhase((q) => (q === 'play' ? 'pause' : q === 'pause' ? 'play' : q)) } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
 
   const begin = () => { if (!field) return; sound.wake(); fresh(field, season, startAt); setPhase('play') }
@@ -134,6 +140,7 @@ export default function AirfieldView() {
         {w && <p><b>{point(w.from)} {Math.round(w.kmh)}km/h</b>, Gusts: <b>{Math.round(Math.max(w.gust, w.kmh))}km/h</b></p>}
         {flow && <p className="use">Landing <b>{flow.arrivals.join(', ')}</b> Departing <b>{flow.departures.join(', ')}</b></p>}
         {sim && phase !== 'menu' && phase !== 'look' && <p className="score"><span><b>{Math.round(sim.score)}</b> points</span><span><b>{sim.landed}</b> landed</span><span><b>{sim.departed}</b> departed</span><span className="strikes" aria-label={`${sim.strikes} of 3 strikes`}>Strikes {[0, 1, 2].map((i) => <i key={i} className={i < sim.strikes ? 'hit' : ''} />)}</span></p>}
+        <p className="ctl audio"><button aria-pressed={tune} title={tune ? 'Music is on' : 'Music is off'} onClick={flipMusic}>♪ Music</button><button aria-pressed={!mute} title={mute ? 'Sound is off' : 'Sound is on'} onClick={flipSound}>Sound</button></p>
         {playing && <p className="ctl"><button aria-pressed={fast === 2} onClick={() => setFast(fast === 2 ? 1 : 2)}>2× speed</button><button onClick={() => setPhase(phase === 'play' ? 'pause' : 'play')}>{phase === 'play' ? 'Pause' : 'Resume'}</button></p>}
       </header>
       <aside className="left">
@@ -166,8 +173,9 @@ export default function AirfieldView() {
         <section className="more"><details><summary>Weather, sound and labels</summary>
           <div className="row"><button aria-pressed={own} onClick={() => { if (w) { w.auto = !w.auto; setTick(tick + 1) } }}>Set my own weather</button></div>
           {w && own && <><label>Wind speed <output>{Math.round(w.kmh)} km/h</output><input id="wind-speed" type="range" min={0} max={90} value={Math.round(w.kmh)} onChange={(e) => { w.kmh = +e.target.value; w.gust = w.kmh * 1.3; setTick(tick + 1) }} /></label><div className="seg" role="group" aria-label="Weather">{(['clear', 'rain', 'snow'] as Sky[]).map((s) => <button key={s} aria-pressed={w.sky === s} onClick={() => { w.sky = s; setTick(tick + 1) }}>{s}</button>)}</div><p className="note">Drag the wind dial to turn the wind.</p></>}
-          <div className="row"><button aria-pressed={taxi} onClick={() => setTaxi(!taxi)}>Taxiway letters</button><button aria-pressed={gates} onClick={() => setGates(!gates)}>Gate numbers</button><button aria-pressed={!mute} onClick={() => setMute(!mute)}>Sound</button></div>
+          <div className="row"><button aria-pressed={taxi} onClick={() => setTaxi(!taxi)}>Taxiway letters</button><button aria-pressed={gates} onClick={() => setGates(!gates)}>Gate numbers</button></div>
           {!mute && <label>Engine volume <output>{loud}%</output><input id="engine-volume" type="range" min={0} max={100} value={loud} onChange={(e) => setLoud(+e.target.value)} /></label>}
+          {tune && <label>Music volume <output>{tuneLoud}%</output><input id="music-volume" type="range" min={0} max={100} value={tuneLoud} onChange={(e) => setTuneLoud(+e.target.value)} /></label>}
           <details><summary>All runways now</summary><table><thead><tr><th>Runway</th><th>Ahead</th><th>Cross</th><th>Length</th></tr></thead><tbody>{list.map((e) => <tr key={e.id} className={sim?.shut(e.id) ? 'bad' : active.includes(e.id) ? 'on' : ''}><th scope="row">{e.id}</th><td>{Math.round(Math.abs(e.head))} {Math.round(e.head) < 0 ? 'tail' : 'head'}</td><td>{Math.round(e.cross)}</td><td>{Math.round(e.length).toLocaleString('en-CA')} m</td></tr>)}</tbody></table></details>
           <p className="note">Private fan project. Not for navigation. Airfield survey: X-Plane apt.dat and FlightGear groundnet (GPL), with runway ends from OurAirports. Roads: Ontario road network. Aerial photos: Region of Peel and City of Mississauga 2020 to 2022, City of Toronto, and Sentinel-2 cloudless by EOX (contains modified Copernicus Sentinel data 2020).</p>
         </details></section>
