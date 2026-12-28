@@ -22,7 +22,7 @@ export default function FlightCard({ sim, plane: p }: { sim: Sim; plane: Plane }
         {p.mode !== 'gate' && <div><dt>{air ? 'Height, speed' : 'Speed'}</dt><dd>{air ? `${m(Math.round(p.alt * 3.281 / 50) * 50)} ft ${p.vs > 1 ? '↑' : p.vs < -1 ? '↓' : ''} ` : ''}{Math.round((air ? p.roll || p.v : p.v) * 3.6)} km/h</dd></div>}
       </dl>
       <div className="row orders">{sim.orders(p).map((x) => <button key={x.id} className={x.main ? 'main' : ''} onClick={() => sim.order(p, x.id)}>{x.label}</button>)}</div>
-      {canPick && <><h3>{arr ? 'Land on' : 'Depart from'}</h3>
+      {canPick && <><h3>{arr ? 'Land on' : p.ready ? 'Taxi to, for takeoff' : 'Depart from'}</h3>
         <div className="ends">{ENDS.map((id) => { const q = sim.outlookFor(p, id), shut = sim.shut(id); return <button key={id} aria-pressed={p.rw === id && p.mode !== 'gate'} className={shut ? 'shut' : q.verdict} disabled={shut && !arr} onClick={() => sim.assign(p, id)} title={`Needs ${m(q.need)} of ${m(q.have)} m`}><b>{id}</b><span>{shut ? 'closed' : sim.soon(id) ? 'closing' : `${q.head < -0.5 ? 'tail' : 'head'} ${Math.abs(Math.round(q.head))}`}</span><span>cross {Math.round(q.cross)}</span></button> })}</div></>}
       {o && <p className="note">Runway {p.rw} needs about {m(actualNeed(o, 0.5))} of {m(o.have)} m. Crosswind {Math.round(o.cross)}, this aircraft handles {Math.round(o.crossLimit)} km/h. {o.risk > 0 ? <b className="bad">{Math.round(o.risk * 100)}% chance of leaving the runway.</b> : 'Within limits.'}</p>}
       {p.mode === 'gate' && !canPick && <p className="note">{LIVERY[p.airline].name}</p>}

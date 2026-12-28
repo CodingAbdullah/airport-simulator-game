@@ -79,6 +79,7 @@ dl { margin: 0; font-size: 14px } dl div { display: flex; justify-content: space
 .works li { display: grid; padding: 6px 9px; border-radius: 3px; background: #5a3a1c; font-size: 14px; line-height: 1.3 } .works .on { background: #ff8a3a; color: #1c0d05 }
 .strips ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
 .strips button { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; text-align: left; background: #f3dc8f; color: #14212b; font-size: 14px; line-height: 1.25; border-radius: 3px; padding: 5px 9px }
+.strips li { display: flex; gap: 4px } .strips li:has(.now) span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .strips li button.now { width: auto; flex: none; display: block; background: #ff7a3d; color: #1c0d05; font-weight: 700; padding: 5px 12px }
 .strips .dep { background: #a9d9f0 } .strips .need { box-shadow: inset 6px 0 0 #ff5a26; padding-left: 14px }
 .strips span:last-child { text-align: right } .strips button[aria-pressed='true'] { outline: 3px solid #fff; font-weight: 400 }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 700 }
@@ -110,6 +111,7 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
   header { gap: 0 14px; padding: 8px 12px 6px; font-size: 14px } h1 { font-size: 18px } .use { margin-left: 0 }
   .map { height: 56dvh; flex: none; position: sticky; top: 0; order: 1; z-index: 2 } .veil .menu { padding: 12px 14px } .menu ul { display: none } .menu h2 { font-size: 24px }
   .right { order: 2 } .left { order: 3 } .dialbox { display: block } .radar { max-width: 300px; margin: auto } aside { overflow: visible }
+  #flight-card { scroll-margin-top: calc(56dvh + 4px) }
   .zoom button { padding: 4px 9px } .zoom .fit { font-size: 14px }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }

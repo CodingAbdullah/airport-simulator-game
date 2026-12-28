@@ -53,7 +53,16 @@ export class AirfieldScene extends Phaser.Scene {
   }
 
   /** Drawn size: true to scale up close, and only as much larger from far out as it takes to stay readable. */
-  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = p.mode === 'gate' ? 5 + t.len * 0.14 : air ? 12 + t.len * 0.26 : 7 + t.len * 0.19, want = Phaser.Math.Clamp(px / (t.len * z), 1, p.mode === 'gate' ? 1.4 : 7), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
+  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = p.mode === 'gate' ? 5 + t.len * 0.14 : air ? 12 + t.len * 0.26 : 7 + t.len * 0.19, want = Math.max(1, Math.min(px / (t.len * z), p.mode === 'gate' ? 1.4 : 7, this.elbow.get(p.id) ?? 7)), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
+  /** How much each aircraft can be enlarged before it looks as if it touches its nearest neighbour. */
+  private elbow = new Map<number, number>()
+  private space(planes: Plane[]) {
+    this.elbow.clear(); const size = planes.map((p) => Math.max(TYPES[p.type].len, TYPES[p.type].span))
+    for (let i = 0; i < planes.length; i++) for (let j = i + 1; j < planes.length; j++) {
+      const p = planes[i], q = planes[j], dx = p.x - q.x, dy = p.y - q.y; if (Math.abs(dx) > 900 || Math.abs(dy) > 900 || Math.abs(p.alt - q.alt) > 90) continue
+      const k = (Math.hypot(dx, dy) * 1.8) / (size[i] + size[j]); for (const id of [p.id, q.id]) if (k < (this.elbow.get(id) ?? 7)) this.elbow.set(id, k)
+    }
+  }
   private grown = new Map<number, number>(); private lastZoom = 0
 
   /** Barriers, crews and machines on closed runways and taxiways, or plows when it is snowing. */
@@ -89,6 +98,7 @@ export class AirfieldScene extends Phaser.Scene {
 
   private aircraft(tint: number) {
     const sim = this.sim, seen = new Set<number>(), g = this.nav, z = this.cameras.main.zoom; g.clear(); if (!sim) return
+    this.space(sim.planes)
     for (const p of sim.planes) {
       seen.add(p.id); let c = this.craft.get(p.id); if (c && c.p !== p) { c.img.destroy(); c.shadow.destroy(); this.grown.delete(p.id); c = undefined }
       if (!c) { const key = `${p.airline}-${p.type}`; if (!this.textures.exists(key)) { let art = paintPlane(p.airline, p.type, ART); this.textures.addCanvas(key, outlined(art)); this.textures.addCanvas(key + '-s', silhouette(art)); for (let n = 1; n < 6; n++) { art = halve(art); this.textures.addCanvas(`${key}-${n}`, outlined(art, n)); this.textures.addCanvas(`${key}-s-${n}`, silhouette(art)) } } c = { p, shadow: this.add.image(0, 0, key + '-s'), img: this.add.image(0, 0, key) }; this.craft.set(p.id, c) }
@@ -104,7 +114,7 @@ export class AirfieldScene extends Phaser.Scene {
       }
     }
     this.lastZoom = z
-    for (const [id, c] of this.craft) if (!seen.has(id)) { this.grown.delete(id); c.img.destroy(); c.shadow.destroy(); this.craft.delete(id) }
+    for (const [id, c] of this.craft) if (!seen.has(id)) { this.grown.delete(id); this.craft.delete(id); const both = [c.img, c.shadow]; this.tweens.add({ targets: both, alpha: 0, duration: 700, onComplete: () => both.forEach((o) => o.destroy()) }) }
   }
 
   update(_: number, ms: number) {

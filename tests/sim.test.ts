@@ -5,12 +5,12 @@ import { type Plane, Sim } from '../lib/sim.ts'
 import { GROUPS, LIVERY, standOptions, TYPES } from '../lib/fleet.ts'
 import { CITIES } from '../lib/routes.ts'
 import type { Stand } from '../lib/types.ts'
-import { outlook, PERF, refSpeed } from '../lib/performance.ts'
+import { entrySpeed, outlook, PERF, refSpeed } from '../lib/performance.ts'
 import { ends } from '../lib/wind.ts'
 
 const field = JSON.parse(readFileSync(new URL('../public/data/airfield.json', import.meta.url), 'utf8'))
 const seeded = (z: number) => () => (z = (z * 16807) % 2147483647) / 2147483647
-type Open = { spawnArrival(): boolean; move(p: Plane, dt: number): void; contact(): void }
+type Open = { knot(p: Plane): boolean; spawnArrival(): boolean; move(p: Plane, dt: number): void; contact(): void }
 function one(end: string, wind: { from: number; kmh: number }, type = 'A320', deg = 0, sky: 'clear' | 'rain' | 'snow' = 'clear') {
   const s = new Sim(field, 'summer', 12, seeded(77)), inner = s as unknown as Open
   s.planes = []; s.weather.auto = false; s.weather.set({ ...wind, gust: wind.kmh }); s.weather.sky = sky; while (!inner.spawnArrival());
@@ -49,6 +49,117 @@ test('a small aircraft is blown off in a crosswind a big one can take', () => {
 test('landing into the back of an aircraft still on the runway is a strike', () => {
   const { s, p, run, inner } = one('23', { from: 226, kmh: 10 }); run(() => p.mode === 'rollout'); const e = s.ground.ends['23']
   clone(s, p, { type: 'B777', x: p.x + e.u[0] * 34, y: p.y + e.u[1] * 34, v: 12 }); inner.contact(); assert.equal(s.strikes, 1); assert.match(s.log.at(-1)!.text, /collided/)
+})
+test('aircraft crash when their outlines touch: wingtips, nose to tail, and in the air at nearly the same height', () => {
+  for (const [side, front, alt, up, hit] of [[33, 0, 0, 0, true], [45, 0, 0, 0, false], [0, 34, 0, 0, true], [0, 48, 0, 0, false], [0, 30, 600, 60, true], [0, 30, 600, 200, false]] as const) {
+    const { s, p, run, inner } = one('23', { from: 226, kmh: 10 }); assert.ok(run(() => p.mode === 'taxi' && p.d > 200)); p.hdg = p.a = 0
+    if (alt) Object.assign(p, { mode: 'inbound', alt }); clone(s, p, { x: p.x + front, y: p.y + side, alt: alt + up }); inner.contact()
+    assert.equal(s.strikes, hit ? 1 : 0, `${side} ${front} ${up}`)
+  }
+})
+test('a departure at its runway offers Take off, and pressing it gets the aircraft airborne', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!; s.planes = [p]; s.assign(p, '23')
+  const other = new Sim(field, 'summer', 12, seeded(3), 'off'); for (const q of other.planes) assert.equal(other.quick(q), null)
+  // parked aircraft that have never flown have no runway: none of this may fail when the player taps one
+  for (const q of other.planes) { assert.equal(other.status(q), 'Parked'); assert.deepEqual(other.orders(q), []); other.needs(q); q.ready = true; assert.equal(other.status(q), 'At gate') }
+  const inner = s as unknown as Open; for (let i = 0; i < 6000 && !s.quick(p); i++) inner.move(p, 0.25)
+  assert.deepEqual(s.quick(p), { id: 'go', label: 'Take off' }); s.order(p, 'go'); assert.equal(s.quick(p), null)
+  for (let i = 0; i < 2000 && p.mode !== 'climb'; i++) inner.move(p, 0.25)
+  assert.equal(p.mode, 'climb')
+})
+test('departures wait at the gate and can be sent to either end of every runway, from any part of the airport', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, all = s.planes
+  for (let i = 0; i < 1200 && !all.some((p) => p.ready); i++) s.step(0.05)
+  const p = all.find((q) => q.ready)!; assert.ok(p); for (let i = 0; i < 400; i++) s.step(0.05)
+  assert.equal(p.mode, 'gate'); assert.ok(s.needs(p)); assert.match(s.quick(p)!.label, /^Taxi to /)
+  assert.ok(all.every((q) => q.kind !== 'dep' || q.mode === 'gate'), 'nothing leaves by itself')
+  const first = s.suggest(p), k = s.ground.ends[first].k, other = Object.keys(s.ground.ends).find((id) => id !== first && s.ground.ends[id].k === k)!; clone(s, p, { mode: 'taxi', rw: other, ready: false }); assert.notEqual(s.suggest(p), first, 'not head-on'); s.planes.pop()
+  const parked = all.filter((q) => q.mode === 'gate' && s.ground.standNode[q.stand] >= 0), spread = [0, 0.33, 0.66, 0.99].map((k) => parked.sort((a, b) => a.x - b.x)[Math.floor(k * parked.length)])
+  for (const from of spread) for (const id of Object.keys(s.ground.ends)) {
+    const q = { ...from, ready: true }; s.planes = [q]; s.assign(q, id); assert.equal(q.mode, 'taxi', `${from.stand} ${id}`); assert.equal(q.rw, id); assert.ok(!q.ready)
+    for (let i = 0; i < 14000 && q.mode === 'taxi' && s.quick(q)?.id !== 'go'; i++) inner.move(q, 0.25)
+    s.order(q, 'go'); for (let i = 0; i < 1500 && (q.mode as string) !== 'takeoff'; i++) inner.move(q, 0.25)
+    const e = s.ground.ends[id]; assert.equal(q.mode, 'takeoff', `${from.stand} ${id}`); assert.ok(Math.cos(q.hdg - e.phi) > 0.99); assert.ok(Math.abs(s.rel(q.x, q.y, e).o) < 12, id)
+  }
+})
+test('an aircraft passing a gate does not wait for one there that has yet to push back, which waits for it instead', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
+  s.planes = [p]; p.type = 'A320'; s.assign(p, '23'); const r = p.route!, at = s.ground.point(r, r.push + 200), q = clone(s, p, { d: r.push + 100, route: { ...r, push: 0, holds: [] } }), from = s.ground.point(r, q.d)
+  Object.assign(q, { x: from.p[0], y: from.p[1], a: from.a, hdg: from.a }); Object.assign(p, { x: at.p[0], y: at.p[1], d: 0 }); inner.move(q, 0.05); assert.equal(q.block, null)
+  p.d = 2; inner.move(q, 0.05); assert.equal(q.block, p, 'once it is moving it counts')
+})
+test('a stopped aircraft does not swing round into its neighbour', () => {
+  for (const t of [0.6, 0.9, 1.5, 1.8, 2.1]) for (const away of [34, 38, 42]) {
+    const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
+    s.planes = [p]; p.type = 'B777'; s.assign(p, '23'); const r = p.route!, d = r.push + 200, m = s.ground.point(r, d)
+    // facing the wrong way along its route, with a small aircraft beside it
+    Object.assign(p, { d, x: m.p[0], y: m.p[1], a: m.a, hdg: m.a + Math.PI }); clone(s, p, { type: 'C208', hold: true, hdg: m.a, x: m.p[0] + Math.cos(m.a + t) * away, y: m.p[1] + Math.sin(m.a + t) * away })
+    for (let i = 0; i < 80; i++) { inner.move(p, 0.25); inner.contact() }
+    assert.equal(s.strikes, 0, `${t} ${away}`); s.planes = [p]; let best = -1; for (let i = 0; i < 80; i++) { inner.move(p, 0.25); best = Math.max(best, Math.cos(p.hdg - p.a)) }
+    assert.ok(best > 0.99, `turns once there is room: ${t} ${away} ${best}`)
+  }
+})
+test('an aircraft that takes another route stays where it is', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open; let changed = 0
+  for (const stand of s.planes.filter((q) => s.ground.standNode[q.stand] >= 0).slice(0, 24)) {
+    const p = { ...stand, tries: 0 }; s.planes = [p]; s.assign(p, '23'); const r = p.route!; if (r.len < r.push + 900) continue
+    const place = (d: number) => { const m = s.ground.point(r, d); return { d, x: m.p[0], y: m.p[1], a: m.a, hdg: m.a, v: 0 } }
+    Object.assign(p, place(r.push + 400)); r.holds.forEach((h) => (h.clear = true)); const q = clone(s, p, { ...place(r.push + 455), a: p.a + Math.PI, hdg: p.a + Math.PI }); q.block = p
+    let far = 0; for (let i = 0; i < 160 && p.route === r && !p.gone; i++) { const [x, y] = [p.x, p.y]; inner.move(p, 0.25); far = Math.max(far, Math.hypot(p.x - x, p.y - y)) }
+    if (p.route !== r) changed++; assert.ok(far < 5, `jumped ${far} m`)
+  }
+  assert.ok(changed > 0, 'at least one was rerouted')
+})
+test('an aircraft cleared for takeoff early does not roll when someone is crossing in front as it lines up', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!, e = s.ground.ends['23']
+  s.planes = [p]; p.type = 'B737'; s.assign(p, '23'); const r = p.route!, end = s.ground.point(r, r.len); r.holds.forEach((h) => (h.clear = true)); p.d = r.len - 20; p.go = true
+  const q = clone(s, p, { type: 'B777', hold: true, go: false, d: 0, x: end.p[0] + e.u[0] * 220, y: end.p[1] + e.u[1] * 220, route: { ...r, holds: [], push: 0 } })
+  for (let i = 0; i < 300; i++) inner.move(p, 0.25)
+  assert.equal(p.mode, 'lined'); assert.ok(!p.go); assert.equal(s.quick(p), null)
+  s.planes = [p]; assert.equal(s.quick(p)?.label, 'Take off'); s.order(p, 'go'); for (let i = 0; i < 100; i++) inner.move(p, 0.25)
+  assert.ok(['takeoff', 'climb'].includes(p.mode)); assert.ok(q)
+  // one lined up at the far end only warns, otherwise both would wait for ever
+  s.planes = [p]; Object.assign(p, { mode: 'taxi', d: r.len - 20, route: r, v: 5, alt: 0, vs: 0, go: true, warn: '' }); const far = s.ground.ends['05'], w = clone(s, p, { mode: 'lined', route: null, rw: '05', go: false, v: 0, x: far.t[0] + far.u[0] * 60, y: far.t[1] + far.u[1] * 60, a: far.phi, hdg: far.phi })
+  for (let i = 0; i < 300 && (p.mode as string) !== 'takeoff'; i++) inner.move(p, 0.25)
+  assert.equal(p.mode, 'takeoff'); inner.contact(); assert.equal(p.warn, 'Runway occupied'); assert.equal(w.mode, 'lined')
+})
+test('a standoff that includes an aircraft lined up on the runway is noticed; one merely waiting for the player is not', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!, e = s.ground.ends['23']
+  s.planes = [p]; p.type = 'A350'; s.assign(p, '23'); const r = p.route!, end = s.ground.point(r, r.len).p, line = r.holds.find((h) => h.line)!, at = s.ground.point(r, line.d - 8)
+  const held = clone(s, p, { type: 'A321', d: line.d - 8, x: at.p[0], y: at.p[1], a: at.a, hdg: at.a, v: 0, route: { ...r, holds: [{ ...line, clear: false }] } })
+  Object.assign(p, { mode: 'lined', route: null, x: end[0], y: end[1], hdg: e.phi, a: e.phi, v: 0 })
+  const beside = clone(s, p, { type: 'B737', mode: 'taxi', d: 100, x: end[0] + e.u[0] * 40, y: end[1] + e.u[1] * 40, route: { ...r, push: 0, holds: [] }, block: held })
+  assert.ok(inner.knot(beside)); s.planes = [p, held]; assert.ok(!inner.knot(held))
+  // one stopped halfway across the runway counts as well
+  const crossing = clone(s, beside, { block: p, x: end[0] + e.u[0] * 60 + e.u[1] * 70, y: end[1] + e.u[1] * 60 - e.u[0] * 70, route: { ...r, push: 0, holds: [{ d: 40, k: e.k, line: false, clear: true }] } }); assert.ok(inner.knot(crossing))
+  // one at its holding line that reaches into the path of the aircraft lined up is towed off, which frees the runway
+  Object.assign(held, { x: end[0] + e.u[0] * 30 + e.u[1] * 42, y: end[1] + e.u[1] * 30 - e.u[0] * 42, hdg: Math.atan2(e.u[0], -e.u[1]) }); const spot = { x: held.x, y: held.y }
+  s.planes = [p, held]; held.route = { ...held.route!, p: [[spot.x, spot.y], ...held.route!.p.slice(-1)] as typeof r.p, cum: [0, 60], len: 60, push: 0, holds: [{ ...line, d: 0, clear: false }] }; held.d = 0
+  assert.equal(s.quick(p), null); for (let i = 0; i < 400 && !held.gone; i++) inner.move(held, 0.25)
+  assert.ok(held.gone); s.planes = [p]; assert.equal(s.quick(p)?.label, 'Take off')
+})
+test('nobody is let across where another aircraft is lining up, until it has gone', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open; let seen = 0
+  for (const stand of s.planes.filter((q) => s.ground.standNode[q.stand] >= 0)) for (const id of ['23', '05', '15L', '33R', '24R', '06L']) {
+    if (seen > 5) break
+    const p = { ...stand }; s.planes = [p]; s.assign(p, '06R'); if (p.route?.holds.every((h) => h.line)) continue
+    const r = p.route!, h = r.holds.find((o) => !o.line)!, e = s.ground.ends[id], m = s.ground.point(r, h.d + 85).p; if (e.k !== h.k) continue
+    const at = s.ground.point(r, h.d - 30), start = () => { h.clear = false; Object.assign(p, { d: h.d - 30, x: at.p[0], y: at.p[1], a: at.a, hdg: at.a, v: 0, wait: 0, hold: false, block: null }); for (let i = 0; i < 40; i++) inner.move(p, 0.25) }
+    start(); assert.ok(h.clear, 'crosses a free runway'); const q = clone(s, p, { mode: 'lined', route: null, rw: id, go: false, x: m[0], y: m[1], a: e.phi, hdg: e.phi, v: 0 })
+    start(); assert.ok(!h.clear, 'waits'); Object.assign(q, { x: m[0] - e.u[0] * 160, y: m[1] - e.u[1] * 160 }); start(); assert.ok(h.clear, 'passes well in front of it'); s.planes = s.planes.filter((z) => z !== q); start(); assert.ok(h.clear); seen++
+  }
+  assert.ok(seen > 0)
+})
+test('arrivals enter at a gentle speed that rises with size', () => {
+  const v = ['C208', 'E175', 'A320', 'A330', 'B747', 'A380'].map((t) => entrySpeed(t, PERF[t].maxLand * 0.85) * 3.6)
+  for (let i = 1; i < v.length; i++) assert.ok(v[i] > v[i - 1], v.join())
+  assert.ok(v[0] > 190 && v.at(-1)! < 330, v.join())
+  const { p, run } = one('23', { from: 226, kmh: 10 }, 'A380'); let most = 0; run(() => { most = Math.max(most, p.v); return p.mode === 'final' }); assert.ok(most * 3.6 < 330, `${most}`)
+})
+test('starting a takeoff beside another aircraft gives a warning', () => {
+  const { s, p, inner } = rolling(5, 0, false), e = s.ground.ends['23']; inner.contact(); assert.equal(p.warn, '')
+  clone(s, p, { mode: 'taxi', v: 0, stop: false, x: p.x - e.u[0] * 12 - e.u[1] * 39, y: p.y - e.u[1] * 12 + e.u[0] * 39, route: s.ground.build([0, 0], [], [[500, 0]]) }); inner.contact()
+  assert.equal(p.warn, 'Runway occupied')
 })
 test('two taxiing aircraft touching is a strike; passing on parallel taxiways is not', () => {
   const { s, p, run, inner } = one('23', { from: 226, kmh: 10 }); run(() => p.mode === 'taxi' && p.d > 200)
@@ -152,14 +263,17 @@ test('so does one stopped just after crossing', () => {
   assert.equal(inner.waitsFor(q), p); assert.ok(inner.knot(p))
 })
 test('a departure the player is holding is not a deadlock', () => { const { p, q, inner } = standoff(); q.hold = true; assert.ok(!inner.knot(p)) })
-test('ground crew break the deadlock and both aircraft get moving', () => {
-  const { s, p, inner } = standoff(), from = p.d; Object.assign(p, { tries: 1, jam: 29.9 }); const real = p.route!
-  // face the waiting aircraft on the arrival's own route
-  const q = s.planes[1], at = s.ground.point(real, p.d + 60); Object.assign(q, { x: at.p[0], y: at.p[1], a: at.a + Math.PI })
-  for (let i = 0; i < 8; i++) inner.move(p, 0.25)
-  assert.ok(p.tow > 0); assert.match(s.log.at(-1)!.text, /Ground crew guiding/)
-  for (let i = 0; i < 100; i++) { inner.move(p, 0.25); inner.contact() }
-  assert.ok(p.d > from + 60, `${p.d}`); assert.equal(s.strikes, 0)
+test('ground crew guide an aircraft past when there is room, and tow it away when there is not', () => {
+  for (const room of [true, false]) {
+    const { s, p, inner } = standoff(), from = p.d, real = p.route!; Object.assign(p, { tries: 1, jam: 29.9 })
+    // the waiting aircraft faces the arrival, either on its route or just far enough to one side for the wings to pass
+    const q = s.planes[1], at = s.ground.point(real, p.d + 60), off = room ? 40 : 0
+    Object.assign(q, { x: at.p[0] - Math.sin(at.a) * off, y: at.p[1] + Math.cos(at.a) * off, a: at.a + Math.PI, hdg: at.a + Math.PI }); q.route = { ...q.route! }
+    const guide = s as unknown as { squeezes(p: Plane): boolean }; assert.equal(guide.squeezes(p), room)
+    if (room) continue
+    for (let i = 0; i < 8 && !p.gone; i++) inner.move(p, 0.25)
+    assert.ok(p.gone); assert.match(s.log.at(-1)!.text, /towed away/); inner.contact(); assert.equal(s.strikes, 0); assert.ok(p.d < from + 5)
+  }
 })
 
 test('a wide-body landing is warned about another standing just beside the runway, a small aircraft is not', () => {
@@ -173,7 +287,7 @@ test('an aircraft does not line up beside one it would touch there', () => {
   const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
   s.planes = [p]; p.type = 'B737'; s.assign(p, '23'); const r = p.route!, end = s.ground.point(r, r.len), e = s.ground.ends['23']; p.d = r.len - 100; r.holds.forEach((h) => (h.clear = true))
   // 33 m farther along: clear by taxiing rules, touching by runway rules
-  clone(s, p, { type: 'A330', mode: 'taxi', hold: true, v: 0, d: 0, x: end.p[0] + e.u[0] * 33, y: end.p[1] + e.u[1] * 33, route: { ...r, holds: [] } })
+  clone(s, p, { type: 'A330', mode: 'taxi', hold: true, v: 0, d: 0, x: end.p[0] + e.u[0] * 33, y: end.p[1] + e.u[1] * 33, route: { ...r, holds: [], push: 0 } })
   for (let i = 0; i < 400; i++) { inner.move(p, 0.25); inner.contact() }
   assert.equal(s.strikes, 0); assert.equal(p.mode, 'taxi')
 })

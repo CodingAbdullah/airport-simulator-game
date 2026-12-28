@@ -36,6 +36,8 @@ export type Outlook = { head: number; cross: number; crossLimit: number; need: n
 
 /** Speeds scale with the square root of weight. */
 export const refSpeed = (type: string, tonnes: number) => PERF[type].vref * Math.sqrt(tonnes / PERF[type].maxLand)
+/** Speed of an arrival from entering the map until it slows to land. Set by size: a Cessna is slowest, an A380 a little faster than an airliner. */
+export const entrySpeed = (type: string, tonnes: number) => Math.max(84 * (0.6 + 0.07 * Math.log(PERF[type].maxTake)), refSpeed(type, tonnes) + 3)
 export const liftSpeed = (type: string, tonnes: number) => PERF[type].vlof * Math.sqrt(tonnes / PERF[type].maxTake)
 
 /** Works out one landing or takeoff before it happens. `heading` is true degrees; `have` is usable metres. */

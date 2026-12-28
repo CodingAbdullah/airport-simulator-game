@@ -17,6 +17,7 @@ Then open http://localhost:3000. `npm test` checks the flight, wind and strike r
 - `game/AirfieldScene.ts` runs everything that moves (cars, aircraft, weather)
 - `game/planeArt.ts` and `lib/fleet.ts` hold aircraft shapes, sizes, colours and gate assignments
 - `lib/sim.ts` runs the traffic: circuits, climbs and descents, taxiing, orders, contact, strikes and closures
+- `lib/shape.ts` holds the aircraft outlines used to tell whether two aircraft touch
 - `lib/performance.ts` works out landing and takeoff distances from weight, wind and surface
 - `lib/weather.ts` and `lib/routes.ts` hold weather patterns and city pairs
 - `game/engines.ts` makes engine and tyre sounds by aircraft size

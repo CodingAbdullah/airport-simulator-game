@@ -7,7 +7,7 @@ import type { Sky } from '../lib/weather'
 import { point } from '../lib/routes'
 import type { AirfieldScene } from '../game/AirfieldScene'
 import type { MapPainter } from '../game/mapPainter'
-import { type Cam, type Drag, drawHud, lengthOf, spot } from '../game/hud'
+import { type Cam, type Drag, chipAt, drawHud, lengthOf, spot } from '../game/hud'
 import WindDial from './WindDial'
 import Radar from './Radar'
 import FlightCard from './FlightCard'
@@ -86,7 +86,7 @@ export default function AirfieldView() {
       }
       const pts = new Map<number, Pt>(); let gap = 0, down0: Pt = [0, 0], grab: Plane | null = null
       const xy = (e: PointerEvent): Pt => { const b = host.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top] }
-      const hit = (at: Pt) => { let b: Plane | null = null, bd = 1; for (const q of simRef.current!.planes) { const c = spot(cam(), q); if (c.off && (!q.alt || q.mode === 'climb')) continue; const R = q.mode === 'gate' ? Math.max(8, size(q) * v.z * 0.5) : Math.max(20, size(q) * v.z * 0.6), d = Math.hypot(c.x - at[0], c.y - at[1]) / R + (q.mode === 'gate' ? 0.35 : 0); if (d < bd) { bd = d; b = q } } return b }
+      const hit = (at: Pt) => { let b: Plane | null = null, bd = 1; for (const q of simRef.current!.planes) { const c = spot(cam(), q); if (c.off && (!q.alt || q.mode === 'climb')) continue; const R = q.mode === 'gate' && !q.ready ? Math.max(8, size(q) * v.z * 0.5) : Math.max(20, size(q) * v.z * 0.6), d = Math.hypot(c.x - at[0], c.y - at[1]) / R + (q.mode === 'gate' && !q.ready ? 0.35 : 0); if (d < bd) { bd = d; b = q } } return b }
       /** Works out what a drag would do if released here. */
       const aim = (q: Plane, at: Pt): Drag => {
         const g = simRef.current!, wx = v.x + (at[0] - w / 2) / v.z, wy = v.y + (at[1] - h / 2) / v.z, o: Drag = { p: q, at, end: null, roll: null, gate: -1 }
@@ -97,7 +97,7 @@ export default function AirfieldView() {
         if (!o.end && q.kind === 'arr' && q.mode === 'taxi') { let bd = Math.max(60, 24 / v.z); a.stands.forEach((t, i) => { const d = Math.hypot(t.p[0] - wx, t.p[1] - wy); if (d < bd) { bd = d; o.gate = i } }) }
         return o
       }
-      const down = (e: PointerEvent) => { if ((e.target as HTMLElement).closest('button')) return; sound.wake(); try { host.setPointerCapture(e.pointerId) } catch {} const at = xy(e); pts.set(e.pointerId, at); gap = 0; if (pts.size === 1) { down0 = at; grab = live.current.phase === 'play' || live.current.phase === 'pause' || live.current.phase === 'look' ? hit(at) : null; if (grab) setSel(grab) } else { grab = null; drag = null } }
+      const down = (e: PointerEvent) => { if ((e.target as HTMLElement).closest('button')) return; sound.wake(); try { host.setPointerCapture(e.pointerId) } catch {} const at = xy(e); pts.set(e.pointerId, at); gap = 0; const chip = pts.size === 1 && live.current.phase === 'play' ? chipAt(at) : null; if (chip && simRef.current!.quick(chip.p)?.id === chip.id) { simRef.current!.order(chip.p, chip.id); setSel(chip.p); grab = null; drag = null; down0 = at; return } if (pts.size === 1) { down0 = at; grab = live.current.phase === 'play' || live.current.phase === 'pause' || live.current.phase === 'look' ? hit(at) : null; if (grab) setSel(grab) } else { grab = null; drag = null } }
       const move = (e: PointerEvent) => {
         const o = pts.get(e.pointerId); if (!o) { host.style.cursor = hit(xy(e)) ? 'pointer' : ''; return } const n = xy(e); pts.set(e.pointerId, n)
         if (pts.size > 1) { const [q, u] = [...pts.values()], d = Math.hypot(q[0] - u[0], q[1] - u[1]); if (gap) zoom(d / gap, (q[0] + u[0]) / 2, (q[1] + u[1]) / 2); gap = d; return }
@@ -128,8 +128,8 @@ export default function AirfieldView() {
   const begin = () => { if (!field) return; sound.wake(); fresh(field, season, startAt); setPhase('play') }
   const pickSeason = (s: Season) => { setSeason(s); if (field) fresh(field, s, startAt) }
   const pickStart = (h: number) => { setStartAt(h); if (field) fresh(field, season, h) }
-  const choose = (p: Plane) => { setSel(p); view.current.look(p) }
-  const strips = sim ? sim.planes.filter((p) => p.mode !== 'gate' && !(p.mode === 'climb' && p.paid)).sort((a, b) => Number(sim.needs(b)) - Number(sim.needs(a)) || a.id - b.id) : []
+  const choose = (p: Plane) => { setSel(p); view.current.look(p); if (innerWidth <= 820) document.getElementById('flight-card')?.scrollIntoView({ block: 'start' }) }
+  const strips = sim ? sim.planes.filter((p) => (p.mode !== 'gate' || p.ready) && !(p.mode === 'climb' && p.paid)).sort((a, b) => Number(sim.needs(b)) - Number(sim.needs(a)) || a.id - b.id) : []
   const log = sim ? sim.log.filter((l) => sim.time - l.t < 7).slice(-3) : [], playing = phase === 'play' || phase === 'pause', own = w ? !w.auto : false
 
   return (
@@ -162,14 +162,14 @@ export default function AirfieldView() {
             <div className="seg" role="group" aria-label="Construction">{([['off', 'No closures'], ['later', 'Closures later'], ['early', 'Closures now']] as [Closures, string][]).map(([k, n]) => <button key={k} aria-pressed={plan === k} onClick={() => setPlan(k)}>{n}</button>)}</div>
             <div className="seg" role="group" aria-label="Start time">{STARTS.map((s) => <button key={s.n} aria-pressed={startAt === s.h} onClick={() => pickStart(s.h)}>{s.n}</button>)}</div></>}
           <div className="row"><button className="main" onClick={phase === 'pause' ? () => setPhase('play') : begin}>{phase === 'pause' ? 'Resume' : phase === 'over' ? 'Try again' : 'Start shift'}</button>{phase === 'pause' ? <button onClick={() => { if (field) fresh(field, season, startAt); setPhase('menu') }}>End shift</button> : <button onClick={() => { if (phase === 'over' && field) fresh(field, season, startAt); setPhase('look') }}>Look around</button>}</div>
-          {phase === 'menu' && <ul><li><b>Arrivals:</b> drag one to any runway end, or to open sky to send it around.</li><li><b>Departures:</b> when one is ready, press Take off or drag it along its runway.</li><li><b>Taxiways:</b> pilots queue behind traffic, but you sort out crossing and head-on conflicts.</li><li><b>Closures:</b> crews shut runways and taxiways as the shift goes on. You get a warning first.</li><li><b>Wind:</b> any runway is allowed. Green is easy; red will probably end in the grass.</li></ul>}
+          {phase === 'menu' && <ul><li><b>Arrivals:</b> drag one to any runway end, or to open sky to send it around.</li><li><b>Departures:</b> they wait at the gate. Drag one to either end of any runway, or tap it and choose. At the runway, press Take off.</li><li><b>Taxiways:</b> pilots queue behind traffic, but you sort out crossing and head-on conflicts.</li><li><b>Closures:</b> crews shut runways and taxiways as the shift goes on. You get a warning first.</li><li><b>Wind:</b> any runway is allowed. Green is easy; red will probably end in the grass.</li></ul>}
         </div></div>}
         {phase === 'look' && <button className="back" onClick={() => setPhase('menu')}>Back to menu</button>}
       </div>
       <aside className="right">
-        <section>{picked && sim ? <FlightCard sim={sim} plane={picked} /> : <><h2>Flight card</h2><p>Tap an aircraft, a radar contact or a strip to see its details and orders.</p></>}</section>
+        <section id="flight-card">{picked && sim ? <FlightCard sim={sim} plane={picked} /> : <><h2>Flight card</h2><p>Tap an aircraft, a radar contact or a strip to see its details and orders.</p></>}</section>
         {sim && sim.works.length > 0 && <section className="works"><h2>Closures</h2><ul>{sim.works.map((o) => { const s = Math.max(0, Math.ceil((o.on ? o.until : o.from) - sim.time)); return <li key={o.id} className={o.on ? 'on' : ''}><b>{o.name}</b><span>{o.job[0].toUpperCase() + o.job.slice(1)}. {o.on ? 'Reopens' : 'Closes'} in {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span></li> })}</ul></section>}
-        <section className="strips"><h2>Flight strips</h2>{strips.length ? <ul>{strips.map((p) => <li key={p.id}><button className={`${p.kind}${sim!.needs(p) ? ' need' : ''}`} aria-pressed={p === picked} onClick={() => choose(p)}><b>{p.tag}</b><b>{p.kind === 'arr' && p.mode === 'taxi' ? '' : p.rw}</b><span>{p.kind === 'arr' ? p.city.name : `to ${p.city.name}`}</span><span>{sim!.status(p)}</span></button></li>)}</ul> : <p>No traffic yet.</p>}</section>
+        <section className="strips"><h2>Flight strips</h2>{strips.length ? <ul>{strips.map((p) => <li key={p.id}><button className={`${p.kind}${sim!.needs(p) ? ' need' : ''}`} aria-pressed={p === picked} onClick={() => choose(p)}><b>{p.tag}</b><b>{p.ready || (p.kind === 'arr' && p.mode === 'taxi') ? '' : p.rw}</b><span>{p.kind === 'arr' ? p.city.name : `to ${p.city.name}`}</span><span>{sim!.status(p)}</span></button>{playing && sim!.quick(p) && <button className="main now" aria-label={`${sim!.quick(p)!.label}, ${p.no}`} onClick={() => { sim!.order(p, sim!.quick(p)!.id); setTick(tick + 1) }}>{sim!.quick(p)!.label}</button>}</li>)}</ul> : <p>No traffic yet.</p>}</section>
         <section className="more"><details><summary>Weather, sound and labels</summary>
           <div className="row"><button aria-pressed={own} onClick={() => { if (w) { w.auto = !w.auto; setTick(tick + 1) } }}>Set my own weather</button></div>
           {w && own && <><label>Wind speed <output>{Math.round(w.kmh)} km/h</output><input id="wind-speed" type="range" min={0} max={90} value={Math.round(w.kmh)} onChange={(e) => { w.kmh = +e.target.value; w.gust = w.kmh * 1.3; setTick(tick + 1) }} /></label><div className="seg" role="group" aria-label="Weather">{(['clear', 'rain', 'snow'] as Sky[]).map((s) => <button key={s} aria-pressed={w.sky === s} onClick={() => { w.sky = s; setTick(tick + 1) }}>{s}</button>)}</div><p className="note">Drag the wind dial to turn the wind.</p></>}

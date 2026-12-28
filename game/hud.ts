@@ -8,6 +8,9 @@ export type Drag = { p: Plane; at: Pt; end: string | null; roll: 'go' | 'line' |
 const TONE = { good: '#7dffa8', costly: '#f7cf3c', risky: '#ff9d3f', dangerous: '#ff5340' }
 const FONT = (n: number) => `700 ${n}px Overpass, Arial, sans-serif`
 
+/** Order buttons drawn beside waiting aircraft, for taps. */
+export const chips: { p: Plane; id: string; x: number; y: number; w: number; h: number }[] = []
+export const chipAt = (at: Pt) => chips.find((c) => at[0] > c.x - 5 && at[0] < c.x + c.w + 5 && at[1] > c.y - 5 && at[1] < c.y + c.h + 5) ?? null
 export const toScreen = (c: Cam, x: number, y: number): Pt => [(x - c.x) * c.z + c.w / 2, (y - c.y) * c.z + c.h / 2]
 /** Screen position of an aircraft, or of its marker at the edge when it is out of view. */
 export function spot(c: Cam, p: Plane): { x: number; y: number; off: boolean } {
@@ -33,8 +36,9 @@ export function drawHud(g: CanvasRenderingContext2D, c: Cam, sim: Sim, sel: Plan
     if (sel.route && sel.mode === 'taxi') { const r = sel.route; r.p.forEach((q, i) => { if (r.cum[i] > sel.d) g.lineTo(...S(...q)) }) } else if (sel.kind === 'arr' && sel.alt > 0 && sel.mode !== 'around') { sel.wps.forEach((w) => g.lineTo(...S(...w))); g.lineTo(...S(...sim.ground.ends[sel.rw].t)) }
     g.stroke(); g.setLineDash([])
   }
+  chips.length = 0
   for (const p of sim.planes) {
-    if (p.mode === 'gate' && p !== sel) continue
+    if (p.mode === 'gate' && p !== sel && !p.ready) continue
     const q = spot(c, p), need = sim.needs(p), color = p.kind === 'arr' ? '#f7cf3c' : '#8fd6ff'
     if (q.off) {
       if (p.mode === 'climb' || !p.alt) continue
@@ -44,7 +48,9 @@ export function drawHud(g: CanvasRenderingContext2D, c: Cam, sim: Sim, sel: Plan
     const L = size(p) * c.z
     if (p.warn || p === sel) { g.strokeStyle = p.warn ? '#ff5340' : '#fff'; g.lineWidth = p.warn ? 3 : 2; g.beginPath(); g.arc(q.x, q.y, Math.max(12, L * 0.68) + (p.warn ? pulse * 2.5 : 0), 0, 7); g.stroke() }
     if (need && !p.warn) { g.fillStyle = '#ff7a3d'; g.strokeStyle = '#14212b'; g.lineWidth = 1.5; g.beginPath(); g.arc(q.x + L * 0.45, q.y - L * 0.5, 5.5 + pulse, 0, 7); g.fill(); g.stroke() }
-    if (p === sel || p.alt > 0 || need || c.z > 0.5) { const h = p.alt > 0 ? ` ${Math.round((p.alt * 3.281) / 100) * 100}${p.vs > 1 ? '↑' : p.vs < -1 ? '↓' : ''}` : ''; tag(`${p.tag}${p.mode === 'gate' ? '' : h}`, q.x + Math.max(9, L * 0.5), q.y + Math.max(9, L * 0.46), p.warn ? '#ff7a3d' : color, '#14212b') }
+    if (p === sel || p.alt > 0 || (need && !p.ready) || (p.ready && c.z > 0.22) || c.z > 0.5) { const h = p.alt > 0 ? ` ${Math.round((p.alt * 3.281) / 100) * 100}${p.vs > 1 ? '↑' : p.vs < -1 ? '↓' : ''}` : ''; tag(`${p.tag}${p.mode === 'gate' ? '' : h}`, q.x + Math.max(9, L * 0.5), q.y + Math.max(9, L * 0.46), p.warn ? '#ff7a3d' : color, '#14212b') }
+    const ask = sim.quick(p)
+    if (ask && !p.ready) { g.font = FONT(13); const w = g.measureText(ask.label).width + 18, h = 26, x = Math.max(3, Math.min(c.w - w - 3, q.x - w / 2)), y = Math.max(3, q.y - Math.max(12, L * 0.6) - h - 4); g.fillStyle = '#ff7a3d'; g.strokeStyle = '#14212b'; g.lineWidth = 2; g.beginPath(); g.roundRect(x, y, w, h, 5); g.fill(); g.stroke(); g.fillStyle = '#1c0d05'; g.textAlign = 'center'; g.fillText(ask.label, x + w / 2, y + h / 2 + 1); chips.push({ p, id: ask.id, x, y, w, h }) }
   }
   for (const o of sim.pops) { const [x, y] = S(o.x, o.y); g.globalAlpha = Math.max(0, 1 - o.t / 2.4); g.font = FONT(o.bad ? 26 : 18); g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = '#14212b'; g.strokeText(o.text, x, y - 22 - o.t * 14); g.fillStyle = o.bad ? '#ff6a52' : '#fff'; g.fillText(o.text, x, y - 22 - o.t * 14); g.globalAlpha = 1 }
   if (drag) {
