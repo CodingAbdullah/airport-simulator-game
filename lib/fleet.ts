@@ -106,6 +106,9 @@ export function drawAirline(rnd: () => number) {
   return pick(Object.entries(pick(GROUPS.map((g) => [g.air, g.share]))))
 }
 
+/** Airlines with aircraft based here: the Air Canada family and the cargo carriers. Everyone else has to land before it can depart. */
+export const BASED = new Set(['ACA', 'ROU', 'JZA', 'CGN', 'FDX', 'UPS', 'DHL', 'CJT', 'CAL'])
+
 /** Which airlines and types use each surveyed stand. */
 export function standOptions(stand: Stand): [string, string][] {
   const n = stand.name, num = Number(n.match(/\d+/)?.[0] ?? 0)

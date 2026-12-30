@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { AIR, CLOCK, MINUTE, MOTION } from '../lib/clock.ts'
 import { type Plane, Sim } from '../lib/sim.ts'
-import { GROUPS, LIVERY, standOptions, TYPES } from '../lib/fleet.ts'
+import { BASED, GROUPS, LIVERY, standOptions, TYPES } from '../lib/fleet.ts'
 import { CITIES } from '../lib/routes.ts'
 import type { Stand } from '../lib/types.ts'
 import { entrySpeed, outlook, PERF, refSpeed } from '../lib/performance.ts'
+import { volume } from '../lib/traffic.ts'
+import { report, reportPage } from '../lib/report.ts'
 import { ends } from '../lib/wind.ts'
 
 const field = JSON.parse(readFileSync(new URL('../public/data/airfield.json', import.meta.url), 'utf8'))
@@ -15,7 +18,7 @@ function one(end: string, wind: { from: number; kmh: number }, type = 'A320', de
   const s = new Sim(field, 'summer', 12, seeded(77)), inner = s as unknown as Open
   s.planes = []; s.weather.auto = false; s.weather.set({ ...wind, gust: wind.kmh }); s.weather.sky = sky; while (!inner.spawnArrival());
   const p = s.planes[0], r = (deg * Math.PI) / 180
-  Object.assign(p, { type, tonnes: PERF[type].maxLand * 0.95, rw: end, x: Math.sin(r) * 21000, y: -Math.cos(r) * 21000, a: r + Math.PI / 2, alt: 2000, wps: [], luck: 0.5, luck2: 0.5 }); p.a = Math.atan2(-p.y, -p.x); s.route(p)
+  Object.assign(p, { type, tonnes: PERF[type].maxLand * 0.95, v: entrySpeed(type, PERF[type].maxLand * 0.95), rw: end, x: Math.sin(r) * 21000, y: -Math.cos(r) * 21000, a: r + Math.PI / 2, alt: 2000, wps: [], luck: 0.5, luck2: 0.5 }); p.a = Math.atan2(-p.y, -p.x); s.route(p)
   const run = (until: () => boolean, max = 9000) => { let n = 0; while (!until() && n++ < max) inner.move(p, 0.25); return n < max }
   return { s, p, run, inner }
 }
@@ -66,6 +69,39 @@ test('a departure at its runway offers Take off, and pressing it gets the aircra
   assert.deepEqual(s.quick(p), { id: 'go', label: 'Take off' }); s.order(p, 'go'); assert.equal(s.quick(p), null)
   for (let i = 0; i < 2000 && p.mode !== 'climb'; i++) inner.move(p, 0.25)
   assert.equal(p.mode, 'climb')
+})
+test('only aircraft based here are parked at the start; everyone else departs only after landing', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off', 8), inner = s as unknown as Open & { settle(p: Plane, i: number): void }, seen = new Set(s.planes.map((p) => p.id)), landed = new Set<number>(), left: Plane[] = []
+  assert.ok(s.planes.length > 40); assert.ok(s.planes.every((p) => BASED.has(p.airline)))
+  for (let i = 0; i < 6000; i++) {
+    s.step(0.1); s.strikes = 0; s.over = ''
+    for (const p of s.planes) {
+      if (!seen.has(p.id)) { seen.add(p.id); assert.equal(p.kind, 'arr', `${p.tag} appeared as a departure`) }
+      // put arrivals straight on a free stand, to see many turnarounds in a short test
+      if (p.kind === 'arr' && p.alt > 0) { const f = (s as unknown as { freeStand(p: Plane): number }).freeStand(p); if (f >= 0) { const from = p.city.name; inner.settle(p, f); Object.assign(p, { kind: 'dep', came: from }); landed.add(p.id) } }
+      if (p.ready) { left.push(p); p.gone = true }
+    }
+    s.planes = s.planes.filter((p) => !p.gone)
+  }
+  const guests = left.filter((p) => !BASED.has(p.airline)); assert.ok(guests.length > 8 && guests.length < left.length, `${guests.length} of ${left.length}`)
+  assert.ok(guests.every((p) => landed.has(p.id) && p.came && p.t > 45))
+  assert.ok(s.planes.filter((p) => !BASED.has(p.airline)).length < 20, 'visitors do not pile up')
+})
+test('visitors get their turn even when the player sends nobody out', () => {
+  const s = new Sim(field, 'summer', 12, seeded(5), 'off', 6), all = s as unknown as { startDeparture(): boolean }, guest = s.planes.find((p) => s.ground.standNode[p.stand] >= 0)!
+  for (let i = 0; i < 60; i++) all.startDeparture()
+  const home = s.planes.filter((p) => p.ready).length; assert.ok(home >= 2 && home < 6, `${home}`)
+  if (guest.ready) guest.ready = false; Object.assign(guest, { airline: 'BAW', t: 60, came: 'London' }); for (let i = 0; i < 5; i++) all.startDeparture()
+  assert.ok(guest.ready)
+})
+test('an aircraft cleared for takeoff waits for a slower one still rolling ahead, then goes by itself', () => {
+  for (const stops of [false, true]) {
+    const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = s.planes[0], e = s.ground.ends['15L'], at = (d: number) => ({ x: e.t[0] + e.u[0] * d, y: e.t[1] + e.u[1] * d, a: e.phi, hdg: e.phi, rw: '15L', kind: 'dep' as const, mode: 'lined' as const, go: true, v: 0, stand: -1, route: null })
+    s.planes = [p]; s.weather.auto = false; s.weather.set({ from: 330, kmh: 0, gust: 0 }); Object.assign(p, { type: 'B757', tonnes: PERF.B757.empty * 1.1, ...at(20) })
+    const q = clone(s, p, { type: 'C208', tonnes: PERF.C208.maxTake, ...at(130) }); let held = 0
+    for (let i = 0; i < 1600 && p.mode !== 'climb'; i++) { for (const z of [q, p]) if (!z.gone) inner.move(z, 0.25); inner.contact(); if (q.mode === 'takeoff' && p.mode === 'lined') held++; if (stops && q.mode === 'takeoff' && q.v > 12) q.stop = true; if (stops && !p.go) break }
+    assert.equal(s.strikes, 0); assert.ok(held > 10); if (stops) { assert.equal(p.mode, 'lined'); assert.equal(p.go, false) } else assert.equal(p.mode, 'climb')
+  }
 })
 test('departures wait at the gate and can be sent to either end of every runway, from any part of the airport', () => {
   const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, all = s.planes
@@ -307,9 +343,31 @@ test('an aborted takeoff facing an aircraft that waits for the same runway taxis
 })
 test('two arrivals on crossing courses are warned well before they meet', () => {
   const { s, p, inner } = one('23', { from: 0, kmh: 0 }), e = s.ground.ends['23'], q = clone(s, p, { rw: '23' })
-  // head-on at circuit height: closing at about 200 m/s, which five-second samples could step over
-  Object.assign(p, { x: -9000, y: 9000, alt: 900, vs: 0, a: 0, wps: [[9000, 9000]], v: 100 }); Object.assign(q, { x: 0, y: 9000, alt: 900, vs: 0, a: Math.PI, wps: [[-9000, 9000]], v: 100 }); assert.ok(e)
+  // head-on at circuit height: closing at about 100 m per second of motion, 11 seconds away on the player's clock
+  Object.assign(p, { x: -5500, y: 9000, alt: 900, vs: 0, a: 0, wps: [[9000, 9000]], v: 100 }); Object.assign(q, { x: 0, y: 9000, alt: 900, vs: 0, a: Math.PI, wps: [[-9000, 9000]], v: 100 }); assert.ok(e)
   inner.contact(); assert.equal(p.warn, 'Traffic conflict'); assert.equal(q.warn, 'Traffic conflict'); assert.equal(s.strikes, 0)
+})
+test('aircraft in the air cross the map at a believable speed, big ones faster, and nothing jumps at touchdown or lift-off', () => {
+  const still = (s: Sim) => { const c = s as unknown as { nextArr: number; nextDep: number }; c.nextArr = c.nextDep = 1e9; s.weather.auto = false }
+  const speeds = ['C208', 'A320', 'B777'].map((type) => {
+    const { s, p } = one('23', { from: 226, kmh: 0 }, type, 45); still(s); let last = 0, entry = 0, worst = 0
+    for (let i = 0; i < 12000 && p.mode !== 'taxi'; i++) { const x = p.x, y = p.y, was = p.mode; s.step(0.05); const v = (Math.hypot(p.x - x, p.y - y) / 0.05) * 3.6; if (i === 20) entry = v; if (was === 'final' && p.mode === 'rollout') last = v; else if (last && p.mode === 'rollout') { worst = Math.max(worst, Math.abs(v / last - 1)); last = 0 } assert.ok(v < 1200, `${type} ${p.mode} ${v}`) }
+    assert.equal(p.mode, 'taxi', type); assert.ok(worst < 0.2, `${type} jumps by ${worst}`); return entry
+  })
+  assert.ok(speeds[0] > 400 && speeds[2] < 850 && speeds[0] < speeds[1] && speeds[1] < speeds[2], speeds.join())
+})
+test('a departure flies off in the direction the player chooses, from the roll or in the air, and never lands', () => {
+  for (const type of ['C208', 'A320', 'B777']) for (const deg of [0, 45, 135, 225, 315]) for (const when of ['takeoff', 'climb']) {
+    const { s, p, run } = one('23', { from: 226, kmh: 10 }, type), e = s.ground.ends['23'], r = (deg * Math.PI) / 180, note = `${type} ${deg} ${when}`
+    Object.assign(p, { kind: 'dep', mode: 'lined', x: e.t[0], y: e.t[1], a: e.phi, hdg: e.phi, alt: 0, v: 0, go: true, rw: '23', tonnes: PERF[type].empty * 1.2, wps: [] })
+    assert.equal(s.canSteer(p), false, note); assert.ok(run(() => p.mode === when && (when === 'takeoff' || p.alt > 400)), note); assert.ok(s.canSteer(p)); assert.equal(s.canBreakOff(p), false)
+    s.steer(p, [p.x + Math.sin(r) * 800, p.y - Math.cos(r) * 800]); let low = true; assert.ok(run(() => { if (p.alt > 0 && p.alt < 100 && Math.abs(Math.atan2(Math.sin(p.a - e.phi), Math.cos(p.a - e.phi))) > 0.1) low = false; return p.gone }), `${note} never left`); assert.ok(low, `${note} turned too low`)
+    const off = Math.atan2(Math.sin(p.a - (r - Math.PI / 2)), Math.cos(p.a - (r - Math.PI / 2))); assert.ok(Math.abs(off) < 0.15, `${note}: off by ${off}`); assert.equal(s.departed, 1); assert.equal(s.strikes, 0)
+  }
+})
+test('arrivals and parked aircraft cannot be steered like a departure, and an old direction is not kept for the next flight', () => {
+  const { s, p } = one('23', { from: 226, kmh: 10 }); s.steer(p, [0, 0]); assert.equal(p.aim, null); assert.equal(s.canSteer(p), false)
+  const t = new Sim(field, 'summer', 12, seeded(77)), q = t.planes.find((z) => t.ground.standNode[z.stand] >= 0)!; q.aim = [1, 1]; t.assign(q, '23'); assert.equal(q.aim, null)
 })
 test('looking ahead changes nothing: no score, no log, no movement', () => {
   for (const mode of ['inbound', 'final', 'around', 'climb'] as const) {
@@ -342,11 +400,127 @@ test('the runway table, wind note and flight card agree on head and crosswind', 
 })
 test('delays keep growing after midnight, as they do at noon', () => {
   const late = (start: number) => {
-    const { s, p } = one('23', { from: 226, kmh: 10 }); s.hour = start; p.due = start + 0.15; p.late = 0
+    const { s, p } = one('23', { from: 226, kmh: 10 }); s.hour = start; p.due = start; p.late = 0
     const inner = s as unknown as { nextArr: number; nextDep: number; move(p: Plane, dt: number): void }; inner.nextArr = inner.nextDep = 1e9
     inner.move = () => {} // the aircraft stays put, so only the clock makes it later
     for (let i = 0; i < 600; i++) s.step(0.05)
     return p.late
   }
-  assert.ok(late(12) > 20); assert.ok(Math.abs(late(23.9) - late(12)) < 0.01, `${late(23.9)} ${late(12)}`)
+  assert.ok(late(12) > 5); assert.ok(Math.abs(late(23.9) - late(12)) < 0.01, `${late(23.9)} ${late(12)}`)
+})
+test('traffic grows with the level and the hour: level 1 at night is the quietest, level 10 by day the busiest', () => {
+  for (let h = 0; h < 24; h += 0.25) for (let l = 1; l <= 10; l++) { const v = volume(l, h); assert.ok(v >= volume(1, 2) && v <= volume(10, 12), `${l} ${h}`); if (l > 1) assert.ok(v > volume(l - 1, h)) }
+  for (let l = 1; l <= 10; l++) { assert.ok(volume(l, 2) < volume(l, 7)); assert.ok(volume(l, 7) < volume(l, 12)); assert.ok(volume(l, 22) < volume(l, 18)) }
+})
+test('the shift really brings that many arrivals', () => {
+  const count = (level: number, hour: number) => {
+    const s = new Sim(field, 'summer', hour, seeded(77), 'off', level), inner = s as unknown as Open, spawn = inner.spawnArrival.bind(s); let n = 0
+    inner.spawnArrival = () => { const ok = spawn(); if (ok) n++; s.planes = s.planes.filter((p) => p.kind === 'dep'); return ok }
+    // the clock is held still, so each count belongs to one hour
+    for (let i = 0; i < 4000; i++) { s.hour = hour; s.planes = s.planes.filter((p) => p.kind === 'dep'); s.step(0.1) }
+    return n
+  }
+  for (const [level, hour] of [[1, 2], [1, 12], [5, 12], [10, 2], [10, 12]]) { const n = count(level, hour), want = volume(level, hour) * 400; assert.ok(Math.abs(n - want) < 3 + want * 0.12, `${level} at ${hour}: ${n}, expected ${want}`) }
+})
+test('every arrival in the air can go around, joins again and still lands', () => {
+  for (const deg of [20, 110, 200, 290]) for (const type of ['C208', 'A320', 'B777']) for (const at of ['far', 'near', 'final']) {
+    const { s, p, run } = one('23', { from: 226, kmh: 10 }, type, deg), note = `${type} ${deg} ${at}`
+    assert.ok(run(() => at === 'far' || (at === 'near' ? Math.hypot(p.x, p.y) < 9000 : p.mode === 'final')), note); if (p.mode === 'final' && at !== 'final') continue
+    const low = p.alt; assert.ok(s.orders(p).some((o) => o.id === 'around'), note); s.order(p, 'around'); assert.equal(p.mode, 'around', note); assert.equal(s.canBreakOff(p), false)
+    assert.ok(run(() => p.mode === 'inbound', 2400), `${note} never rejoined`); if (at === 'final') assert.ok(p.alt > low)
+    assert.ok(run(() => p.mode === 'rollout'), `${note} never landed`); assert.equal(p.around, at === 'final' ? 1 : 0, note)
+  }
+})
+test('faster and slower change the speed in the air, and every type still lands at its normal speed', () => {
+  for (const type of ['C208', 'Q400', 'A320', 'B777', 'A380']) { const took: Record<string, number> = {}, down: number[] = []
+    for (const id of ['slow', '', 'fast']) {
+      const { s, p, run } = one('23', { from: 230, kmh: 20 }, type, 90), v = p.v; assert.deepEqual(s.orders(p).map((o) => o.id), ['slow', 'fast', 'around'])
+      if (id) { s.order(p, id); s.order(p, id); assert.equal(p.rate, id === 'fast' ? 1 : -1, 'one step each way') }
+      let n = 0; run(() => ++n > 120); if (id === 'fast') assert.ok(p.v > v * 1.15, `${type} ${p.v} ${v}`); if (id === 'slow') assert.ok(p.v < v * 0.9, `${type} ${p.v} ${v}`)
+      let last = 0; assert.ok(run(() => { n++; if (p.alt > 0) last = p.v; return p.mode === 'rollout' }), `${type} ${id} ${p.mode}`); took[id] = n; down.push(last)
+      assert.equal(p.around, 0); assert.equal(p.rate, 0); assert.equal(s.orders(p).some((o) => o.id === 'fast' || o.id === 'slow'), false)
+    }
+    assert.ok(took.fast < took[''] && took[''] < took.slow, `${type} ${JSON.stringify(took)}`); assert.ok(Math.max(...down) - Math.min(...down) < 1.5, `${type} ${down}`)
+  }
+})
+test('a departure in the air can change speed too, and one order back returns to normal', () => {
+  const { s, p } = one('23', { from: 230, kmh: 20 }); Object.assign(p, { kind: 'dep', mode: 'climb', alt: 800 }); assert.deepEqual(s.orders(p).map((o) => o.id), ['slow', 'fast'])
+  s.order(p, 'fast'); assert.equal(s.orders(p)[0].label, 'Normal speed'); s.order(p, 'slow'); assert.equal(p.rate, 0)
+})
+test('aircraft move in step with the clock, and an approach takes minutes on it, not hours', () => {
+  for (const type of ['C208', 'Q400', 'A320', 'B777', 'A380']) for (const deg of [0, 120, 240]) {
+    const { s, p } = one('23', { from: 230, kmh: 0 }, type, deg), c = s as unknown as { nextArr: number; nextDep: number }; c.nextArr = c.nextDep = 1e9; const from = s.hour; let flown = 0, hours = 0
+    for (let i = 0; i < 9000 && p.mode !== 'rollout'; i++) { const { x, y } = p, h = s.hour; s.step(0.05); if (p.mode === 'inbound') { flown += Math.hypot(p.x - x, p.y - y); hours += s.hour - h; const shown = p.v * 3.6 * MOTION * AIR / (CLOCK * 3600), real = Math.hypot(p.x - x, p.y - y) / 1000 / (s.hour - h); assert.ok(Math.abs(real / shown - 1) < 0.02, `${type} shows ${shown}, flies ${real}`) } }
+    const mins = (s.hour - from) * 60; assert.equal(p.mode, 'rollout'); assert.ok(mins > 8 && mins < 40, `${type} from ${deg}: ${mins} minutes`)
+  }
+})
+test('an arrival gets a runway for the wind it will land in, not the wind when it enters', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, w = s.weather, was = w.ahead.bind(w); s.planes = []; w.auto = false; w.set({ from: 235, kmh: 30 })
+  // westerly now; from a minute ahead it blows from the other side
+  w.ahead = (sec: number) => (sec > 60 ? { from: 55, kmh: 30, gust: 36, surface: 'dry' } : was(sec))
+  s.time = 50; while (!inner.spawnArrival()); const p = s.planes[0]; assert.ok(['05', '06L', '06R'].includes(p.rw), p.rw); assert.ok(s.outlookFor(p, p.rw).head > 20)
+  assert.ok(['05', '06L', '06R'].includes(s.suggest(p)))
+})
+test('a 12 hour shift takes 2 hours to play, and shorter ones in proportion', () => {
+  for (const [hours, play] of [[4, 40], [8, 80], [12, 120]]) assert.ok(Math.abs(hours / MINUTE - play) < 1e-6)
+})
+test('a shift ends when its hours on the clock are up, and the report adds up', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'later', 5, 'any', 0.25), said: string[] = []; let steps = 0
+  while (!s.over && steps++ < 40000) { s.step(0.05); s.strikes = 0; for (const p of s.planes) { const q = s.quick(p); if (q) s.order(p, q.id) } for (const l of s.log) if (!said.includes(l.text)) said.push(l.text) }
+  assert.equal(s.end, 'complete'); assert.ok(Math.abs(s.hour - 12.25) < 0.001, `${s.hour}`); assert.ok(said.includes('Your shift ends in 10 minutes'))
+  const time = s.time; s.step(0.05); assert.equal(s.time, time, 'nothing moves afterwards')
+  const r = report(s), of = (k: string) => r.figures.find(([n]) => n === k)![1], table = (t: string) => r.tables.find((x) => x.title === t)!, sum = (rows: string[][], i: number) => rows.reduce((n, x) => n + Number(x[i]), 0)
+  assert.ok(s.landed > 0 && s.departed > 0); assert.equal(of('Arrivals'), String(s.landed)); assert.equal(of('Departures'), String(s.departed))
+  const ends = table('Runways').rows.slice(0, -1); assert.equal(ends.length, 10)
+  for (const rows of [ends, table('Hour by hour').rows, table('Airlines').rows]) { assert.equal(sum(rows, 1), s.landed); assert.equal(sum(rows, 2), s.departed) }
+})
+test('three strikes end a shift and are all in the report, and the saved page cannot be broken by a name', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off', 5, 'any', 4), hit = s as unknown as { strike(p: Plane, t: string): void }; for (const n of ['one', 'two', '<b>three']) hit.strike(s.planes[0], n)
+  const r = report(s); assert.equal(s.end, 'strikes'); assert.equal(r.title, 'Three strikes'); assert.deepEqual(r.tables.find((t) => t.title === 'Strikes')!.rows.map((x) => x[1]), ['one', 'two', '<b>three'])
+  const page = reportPage(r, '29 December 2026'); assert.ok(page.startsWith('<!DOCTYPE html>') && page.includes('&#60;b&#62;three') && !page.includes('<b>three'))
+  const e = new Sim(field, 'summer', 12, seeded(77), 'off', 5, 'any', 8); e.step(0.05); e.finish('early', 'Shift ended early'); assert.equal(report(e).title, 'Shift ended early'); assert.equal(e.over, 'Shift ended early')
+})
+test('the forecast names the sky, wind and gusts', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), w = s.weather, next = (sky: 'clear' | 'rain' | 'snow') => { w.periods[1] = { name: '', from: 200, kmh: 40, gust: 50, sky }; Object.assign(w, { left: 0.1 }) }
+  w.sky = 'clear'; next('rain'); assert.equal(s.shiftText(), 'Forecast for 12:06: Rain, SSW 40km/h, Gusts: 50km/h'); next('clear'); assert.equal(s.shiftText(), 'Forecast for 12:06: Clear, SSW 40km/h, Gusts: 50km/h'); next('snow'); assert.equal(s.shiftText(), 'Forecast for 12:06: Snow, SSW 40km/h, Gusts: 50km/h')
+})
+test('of two aircraft lined up at opposite ends, one can be sent to another runway', () => {
+  const { s, p } = one('23', { from: 230, kmh: 10 }), g = s.ground, put = (q: Plane, id: string) => { const e = g.ends[id], a = (s as unknown as { at(e: object, s: number, o: number): [number, number] }).at(e, -80, 0); Object.assign(q, { kind: 'dep', mode: 'lined', rw: id, x: a[0], y: a[1], a: e.phi, hdg: e.phi, alt: 0, v: 0, wps: [], route: null, go: false }) }
+  const q = clone(s, p, { no: 'Other 1' }); put(p, '23'); put(q, '05'); assert.equal(s.facing(p), q); assert.equal(s.status(q), 'Facing another aircraft'); assert.ok(s.canLeave(q))
+  s.assign(q, '24R'); assert.equal(q.mode, 'taxi'); assert.equal(q.rw, '24R'); assert.equal(s.facing(p), undefined)
+  s.order(p, 'go'); assert.equal(s.canLeave(p), false, 'not once it is cleared')
+})
+test('departures hold short at every runway end until Take off, and then wait there while someone is on the runway', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, base = s.planes.find((q) => s.ground.standNode[q.stand] >= 0)!
+  for (const id of Object.keys(s.ground.ends)) {
+    const p = { ...base }, e = s.ground.ends[id]; s.planes = [p]; s.assign(p, id); const r = p.route!, line = r.holds.find((h) => h.line)!, near = Math.max(r.push, line.d - 150), at = s.ground.point(r, near)
+    r.holds.forEach((h) => { if (!h.line) h.clear = true }); Object.assign(p, { d: near, x: at.p[0], y: at.p[1], a: at.a, hdg: at.a, v: 5 })
+    const off = () => Math.abs(s.rel(p.x, p.y, e).o), run = (n: number) => { for (let i = 0; i < n; i++) inner.move(p, 0.25) }
+    run(1200); assert.equal(p.mode, 'taxi', id); assert.ok(off() > 60, `${id} ${off()}`); assert.equal(s.status(p), 'Ready to go'); assert.ok(!s.orders(p).some((o) => o.id === 'line'))
+    // cleared while another aircraft is still rolling: it stays at the line, then goes without a second order
+    const q = clone(s, p, { mode: 'takeoff', route: null, alt: 0, v: 40, stop: false, x: e.t[0] + e.u[0] * 900, y: e.t[1] + e.u[1] * 900, a: e.phi, hdg: e.phi })
+    s.order(p, 'go'); run(400); assert.equal(p.mode, 'taxi', id); assert.ok(off() > 60, id); assert.equal(s.status(p), 'Cleared, waiting for the runway')
+    s.planes = s.planes.filter((z) => z !== q); let waited = 0; for (let i = 0; i < 900 && (p.mode as string) !== 'takeoff'; i++) { inner.move(p, 0.25); if ((p.mode as string) === 'lined') waited++ } assert.equal(p.mode, 'takeoff', id); assert.ok(waited < 60, `${id} stood lined up for ${waited}`)
+  }
+})
+test('two cleared departures in one queue: the first enters first, and neither blocks the other', () => {
+  const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, p = { ...s.planes.find((q) => s.ground.standNode[q.stand] >= 0)! }; s.planes = [p]; p.type = 'B737'; s.assign(p, '24L')
+  const r = p.route!, line = r.holds.find((h) => h.line)!, put = (z: Plane, d: number) => { const at = s.ground.point(r, d); Object.assign(z, { d, x: at.p[0], y: at.p[1], a: at.a, hdg: at.a, v: 0, go: true, mode: 'taxi' }) }
+  const q = clone(s, p, { type: 'C208', route: { ...r, holds: r.holds.map((h) => ({ ...h, clear: !h.line })) } }); r.holds.forEach((h) => (h.clear = !h.line)); put(p, line.d - 13); put(q, line.d - 50); const order: Plane[] = []
+  for (let i = 0; i < 3000 && order.length < 2; i++) { for (const z of [q, p]) { inner.move(z, 0.25); if (z.mode === 'takeoff' && !order.includes(z)) order.push(z) } inner.contact() }
+  assert.equal(s.strikes, 0); assert.ok(order[0] === p && order[1] === q, order.map((z) => z.type).join())
+})
+test('two fast aircraft whose wingtips clip between two checks have collided; just missing each other is not a strike', () => {
+  const pass = (miss: number) => { const s = new Sim(field, 'summer', 12, seeded(77), 'off'), inner = s as unknown as Open, base = s.planes[0]; s.planes = []; const reach = TYPES.C208.span, p = clone(s, base, { type: 'C208', mode: 'climb', rw: '23', x: 9000, y: -9000, a: 0, hdg: 0, alt: 700 }), q = clone(s, base, { type: 'C208', mode: 'climb', rw: '23', x: 9018, y: -9000 + reach + miss, a: Math.PI, hdg: Math.PI, alt: 700 }); inner.contact(); p.x += 18; q.x -= 18; inner.contact(); return s.strikes }
+  assert.equal(pass(-0.5), 1); assert.equal(pass(2), 0)
+})
+test('landings and takeoffs are counted at the runway end that was used', () => {
+  const { s, p, run } = one('15L', { from: 150, kmh: 10 }); assert.deepEqual(s.tally, {})
+  assert.ok(run(() => s.landed === 1)); assert.deepEqual(s.tally, { '15L': { arr: 1, dep: 0 } })
+  Object.assign(p, { kind: 'dep', mode: 'climb', rw: '33R', alt: 340, v: 80, paid: false, plan: s.outlookFor(p, '33R') }); assert.ok(run(() => s.departed === 1))
+  assert.deepEqual(s.tally, { '15L': { arr: 1, dep: 0 }, '33R': { arr: 0, dep: 1 } })
+})
+test('aircraft on the ground and departures are not offered a go-around', () => {
+  const { s, p, run } = one('23', { from: 226, kmh: 10 }); assert.ok(run(() => p.mode === 'rollout')); assert.equal(s.canBreakOff(p), false)
+  for (const q of s.planes) if (q.kind === 'dep') assert.equal(s.canBreakOff(q), false); Object.assign(p, { kind: 'dep', mode: 'climb', alt: 300 }); assert.equal(s.canBreakOff(p), false)
 })

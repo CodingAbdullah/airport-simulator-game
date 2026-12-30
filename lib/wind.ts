@@ -31,8 +31,9 @@ export function ends(runways: Runway[], from: number, speed: number, surface: Su
 const FLOWS: Record<string, Omit<Flow, 'why'>> = {
   west: { name: 'Westerly', arrivals: ['23', '24L'], departures: ['23', '24R'] },
   east: { name: 'Easterly', arrivals: ['05', '06R'], departures: ['05', '06L'] },
-  north: { name: 'Northerly', arrivals: ['33L', '33R'], departures: ['33L', '33R'] },
-  south: { name: 'Southerly', arrivals: ['15L', '15R'], departures: ['15L', '15R'] },
+  // the north-south pair is too close together to run as two separate runways, so one takes the landings and the longer one the takeoffs
+  north: { name: 'Northerly', arrivals: ['33L'], departures: ['33R'] },
+  south: { name: 'Southerly', arrivals: ['15R'], departures: ['15L'] },
   night1: { name: 'Night, first choice', arrivals: ['05'], departures: ['33R'] },
   night2: { name: 'Night, second choice', arrivals: ['15L'], departures: ['23'] },
 }
@@ -59,6 +60,7 @@ export function chooseFlow(list: EndWind[], hour: number, surface: Surface, clos
   }
   const ew = by['23'].head >= -0.5 ? FLOWS.west : FLOWS.east
   if (usable(ew)) return { ...ew, why: `Crosswind on ${ew.arrivals[0]} is ${Math.round(by[ew.arrivals[0]].cross)} km/h, inside the ${CROSS_LIMIT[surface]} km/h limit.` }
-  const ns = by['33L'].head >= 0 ? FLOWS.north : FLOWS.south
+  const ns = by['33L'].head >= 0 ? FLOWS.north : FLOWS.south, least = (f: Omit<Flow, 'why'>) => by[f.arrivals[0]].cross
+  if (!usable(ns) && least(ew) <= least(ns)) return { ...ew, why: `Crosswind is over the ${CROSS_LIMIT[surface]} km/h limit on every runway. ${ew.arrivals[0]} has the least, ${Math.round(least(ew))} km/h.` }
   return { ...ns, why: `Crosswind on ${ew.arrivals[0]} is ${Math.round(by[ew.arrivals[0]].cross)} km/h, over the ${CROSS_LIMIT[surface]} km/h limit.` }
 }

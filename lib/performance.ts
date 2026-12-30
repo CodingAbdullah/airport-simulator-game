@@ -25,7 +25,8 @@ export const PERF: Record<string, Perf> = {
 }
 /** Average braking with reverse thrust. */
 const BRAKE: Record<Surface, number> = { dry: 2.6, wet: 1.95, snow: 1.35 }
-const GRIP: Record<Surface, number> = { dry: 1, wet: 0.8, snow: 0.55 }
+/** Share of the dry crosswind limit left. Snow is taken as ploughed, where airliners manage about 25 knots. */
+const GRIP: Record<Surface, number> = { dry: 1, wet: 0.8, snow: 0.7 }
 const DRAG: Record<Surface, number> = { dry: 0, wet: 0.05, snow: 0.2 }
 export const TOUCHDOWN = 300
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))

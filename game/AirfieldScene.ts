@@ -1,3 +1,5 @@
+import { drawnWidth } from './mapPainter'
+import { place, seen } from './seen'
 import * as Phaser from 'phaser'
 import type { Airfield, Roads, Season } from '../lib/types'
 import { TYPES } from '../lib/fleet'
@@ -53,14 +55,14 @@ export class AirfieldScene extends Phaser.Scene {
   }
 
   /** Drawn size: true to scale up close, and only as much larger from far out as it takes to stay readable. */
-  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = p.mode === 'gate' ? 5 + t.len * 0.14 : air ? 12 + t.len * 0.26 : 7 + t.len * 0.19, want = Math.max(1, Math.min(px / (t.len * z), p.mode === 'gate' ? 1.4 : 7, this.elbow.get(p.id) ?? 7)), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
-  /** How much each aircraft can be enlarged before it looks as if it touches its nearest neighbour. */
+  scaleOf(p: Plane) { const t = TYPES[p.type], z = this.cameras.main.zoom, air = p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout', px = idle(p) ? 6 + t.len * 0.16 : air ? 12 + t.len * 0.26 : 12 + t.len * 0.24, far = t.len * z, room = this.elbow.get(p.id) ?? 7, want = Math.max(1, Math.min(px / far, idle(p) ? 2.4 : 7, idle(p) || air ? room : Math.max(room, 10 / far))), was = this.grown.get(p.id) ?? want, k = was + (want - was) * 0.06; this.grown.set(p.id, Math.abs(z - this.lastZoom) > 1e-6 ? want : k); return Math.abs(z - this.lastZoom) > 1e-6 ? want : k }
+  /** How much each aircraft can be enlarged before it looks as if it touches its nearest neighbour. Idle parked aircraft do not hold back the ones in play, which are drawn on top of them. */
   private elbow = new Map<number, number>()
   private space(planes: Plane[]) {
     this.elbow.clear(); const size = planes.map((p) => Math.max(TYPES[p.type].len, TYPES[p.type].span))
     for (let i = 0; i < planes.length; i++) for (let j = i + 1; j < planes.length; j++) {
-      const p = planes[i], q = planes[j], dx = p.x - q.x, dy = p.y - q.y; if (Math.abs(dx) > 900 || Math.abs(dy) > 900 || Math.abs(p.alt - q.alt) > 90) continue
-      const k = (Math.hypot(dx, dy) * 1.8) / (size[i] + size[j]); for (const id of [p.id, q.id]) if (k < (this.elbow.get(id) ?? 7)) this.elbow.set(id, k)
+      const p = planes[i], q = planes[j], a0 = seen(p), b0 = seen(q), dx = a0.x - b0.x, dy = a0.y - b0.y; if (Math.abs(dx) > 900 || Math.abs(dy) > 900 || Math.abs(p.alt - q.alt) > 90) continue
+      const k = (Math.hypot(dx, dy) * 1.8) / (size[i] + size[j]); for (const [a, b] of [[p, q], [q, p]]) if ((idle(a) || !idle(b)) && k < (this.elbow.get(a.id) ?? 7)) this.elbow.set(a.id, k)
     }
   }
   private grown = new Map<number, number>(); private lastZoom = 0
@@ -73,16 +75,17 @@ export class AirfieldScene extends Phaser.Scene {
     const k = Phaser.Math.Clamp(1.6 / (3 * z), 1, 3), lamp = (x: number, y: number, n: number) => { const on = (t * 1.6 + n * 0.37) % 1 < 0.5; if (!on) return; const r = Math.max(1.5, 2 / z); g.fillStyle(0xffb12e, 0.25 + 0.2 * night).fillCircle(x, y, r * 3); g.fillStyle(0xffd27a, 1).fillCircle(x, y, r) }
     const barrier = (x: number, y: number, a: number, wide: number, n: number) => { for (let i = -3; i <= 3; i++) { const q = (i * wide) / 7; box(x - Math.sin(a) * q, y + Math.cos(a) * q, a, 2.6 * k, wide / 7, shade(i % 2 ? 0xffffff : 0xff6a1f)) } lamp(x - Math.sin(a) * wide * 0.5, y + Math.cos(a) * wide * 0.5, n); lamp(x + Math.sin(a) * wide * 0.5, y - Math.cos(a) * wide * 0.5, n + 1) }
     const truck = (x: number, y: number, a: number, body: number, len: number, n: number) => { const s = k * 1.15; box(x + 1.5 * s, y + 2 * s, a, len * s, 3.6 * s, 0x000000, 0.3); box(x, y, a, len * s, 3.4 * s, shade(body)); box(x + Math.cos(a) * len * 0.36 * s, y + Math.sin(a) * len * 0.36 * s, a, len * 0.24 * s, 3.1 * s, shade(0x2c3438)); lamp(x, y, n) }
+    const W = drawnWidth(z), q = W / 61
     for (const w of sim.works) {
       if (!w.on) continue
       for (const i of w.ks) {
         const r = sim.ground.field.runways[i], L = Math.hypot(r.b.p[0] - r.a.p[0], r.b.p[1] - r.a.p[1]), ux = (r.b.p[0] - r.a.p[0]) / L, uy = (r.b.p[1] - r.a.p[1]) / L, a = Math.atan2(uy, ux), at = (s: number, o = 0): [number, number] => [r.a.p[0] + ux * s - uy * o, r.a.p[1] + uy * s + ux * o], done = Phaser.Math.Clamp((t - w.from) / (w.until - w.from), 0, 1)
         for (const s of [170, L - 170]) { const [x, y] = at(s), big = 46 * Math.max(1, k * 0.95); for (const d of [0.7, -0.7]) { box(x, y, a + d, big * 1.5, big * 0.2, 0x1a1f22, 0.8); box(x, y, a + d, big * 1.4, big * 0.13, (t * 0.8) % 1 < 0.75 ? 0xffe45c : 0xb89a2c) } }
-        barrier(...at(40), a, 58, i); barrier(...at(L - 40), a, 58, i + 3)
-        if (/snow|ice/.test(w.job)) { const run = ((t * 70) % (2 * L)), s = run < L ? run : 2 * L - run, f = run < L ? 1 : -1; for (let n = 0; n < 5; n++) { const q = Phaser.Math.Clamp(s - f * n * 42, 60, L - 60), [x, y] = at(q, -22 + n * 11); truck(x, y, f > 0 ? a : a + Math.PI, 0xf2a516, 11, n); const [bx, by] = at(q + f * 9 * k, -22 + n * 11); box(bx, by, a + 0.35, 1.8 * k, 8 * k, shade(0xc9d2d6)) } }
+        barrier(...at(40), a, W * 0.95, i); barrier(...at(L - 40), a, W * 0.95, i + 3)
+        if (/snow|ice/.test(w.job)) { const run = ((t * 70) % (2 * L)), s = run < L ? run : 2 * L - run, f = run < L ? 1 : -1; for (let n = 0; n < 5; n++) { const u = Phaser.Math.Clamp(s - f * n * 42, 60, L - 60), [x, y] = at(u, (-22 + n * 11) * q); truck(x, y, f > 0 ? a : a + Math.PI, 0xf2a516, 11, n); const [bx, by] = at(u + f * 9 * k, (-22 + n * 11) * q); box(bx, by, a + 0.35, 1.8 * k, 8 * k, shade(0xc9d2d6)) } }
         else {
           const mid = w.ks.length > 1 ? this.meet(sim, w.ks) : null, c = mid ? sim.ground.along(sim.ground.ends[r.a.id], mid) : L * (0.3 + 0.12 * (i % 4)), half = mid ? 130 : 300
-          box(...at(c), a, half * 2, 52, shade(0x8a6f50)); box(...at(c), a, half * 2 - 16, 44, shade(0x6f5a43)); const paved = (half * 2 - 16) * done, [px, py] = at(c - half + 8 + paved / 2); box(px, py, a, paved, 44, shade(0x24282a))
+          box(...at(c), a, half * 2, 52 * q, shade(0x8a6f50)); box(...at(c), a, half * 2 - 16, 44 * q, shade(0x6f5a43)); const paved = (half * 2 - 16) * done, [px, py] = at(c - half + 8 + paved / 2); box(px, py, a, paved, 44 * q, shade(0x24282a))
           const edge = c - half + 8 + paved; truck(...at(edge, 0), a, 0xf7b418, 13, 1); truck(...at(edge - 40 - 14 * Math.sin(t * 0.7), 10), a, 0xe8892b, 8, 2); truck(...at(edge - 62 + 14 * Math.sin(t * 0.7), -12), a, 0xe8892b, 8, 3)
           for (let n = 0; n < 3; n++) { const trip = (t * 9 + n * 95) % 285, [x, y] = at(edge + 30 + Math.abs(trip - 142), 19 - n * 19); truck(x, y, trip < 142 ? a : a + Math.PI, [0xc8402c, 0xdfe3e4, 0x3f6f9e][n], 11, n + 4) }
           for (let s = c - half - 24; s <= c + half + 24; s += 36) for (const o of [-34, 34]) { const [x, y] = at(s, o); g.fillStyle(shade(0xff6a1f), 1).fillCircle(x, y, 1.5 * k) }
@@ -96,25 +99,25 @@ export class AirfieldScene extends Phaser.Scene {
   }
   private meet(sim: Sim, ks: number[]): [number, number] { const [r, q] = ks.map((i) => sim.ground.field.runways[i]), [x1, y1] = r.a.p, [x2, y2] = r.b.p, [x3, y3] = q.a.p, [x4, y4] = q.b.p, d = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4), t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / d; return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)] }
 
-  private aircraft(tint: number) {
-    const sim = this.sim, seen = new Set<number>(), g = this.nav, z = this.cameras.main.zoom; g.clear(); if (!sim) return
-    this.space(sim.planes)
+  private aircraft(tint: number, ms: number) {
+    const sim = this.sim, known = new Set<number>(), g = this.nav, z = this.cameras.main.zoom; g.clear(); if (!sim) return
+    place(sim, z, ms, (p) => this.grown.get(p.id) ?? 1); this.space(sim.planes)
     for (const p of sim.planes) {
-      seen.add(p.id); let c = this.craft.get(p.id); if (c && c.p !== p) { c.img.destroy(); c.shadow.destroy(); this.grown.delete(p.id); c = undefined }
+      known.add(p.id); let c = this.craft.get(p.id); if (c && c.p !== p) { c.img.destroy(); c.shadow.destroy(); this.grown.delete(p.id); c = undefined }
       if (!c) { const key = `${p.airline}-${p.type}`; if (!this.textures.exists(key)) { let art = paintPlane(p.airline, p.type, ART); this.textures.addCanvas(key, outlined(art)); this.textures.addCanvas(key + '-s', silhouette(art)); for (let n = 1; n < 6; n++) { art = halve(art); this.textures.addCanvas(`${key}-${n}`, outlined(art, n)); this.textures.addCanvas(`${key}-s-${n}`, silhouette(art)) } } c = { p, shadow: this.add.image(0, 0, key + '-s'), img: this.add.image(0, 0, key) }; this.craft.set(p.id, c) }
-      const k = this.scaleOf(p), off = 3.5 * k + p.alt * 0.32, d = p.alt > 0 ? 20 + p.alt / 1000 : 10
+      const at = seen(p), k = this.scaleOf(p), off = 3.5 * k + p.alt * 0.32, d = p.alt > 0 ? 20 + p.alt / 1000 : idle(p) ? 10 : 12
       // smaller copies of the artwork keep edges smooth when an aircraft is drawn far below full size
       const lod = Phaser.Math.Clamp(Math.floor(Math.log2(ART / Math.max(0.01, k * z)) + 0.1), 0, 5), art = ART / 2 ** lod, name = `${p.airline}-${p.type}`, tag = lod ? `-${lod}` : ''; if (c.img.texture.key !== name + tag) { c.img.setTexture(name + tag); c.shadow.setTexture(`${name}-s${tag}`) }
-      c.img.setPosition(p.x, p.y).setRotation(p.hdg).setScale(k / art).setTint(tint).setDepth(d)
-      c.shadow.setPosition(p.x + off, p.y + off * 1.15).setRotation(p.hdg).setScale(k / art).setAlpha(0.55 * Math.max(0.35, 1 - p.alt / 1600)).setDepth(p.alt > 0 ? 15 : 9)
+      c.img.setPosition(at.x, at.y).setRotation(at.hdg).setScale(k / art).setTint(tint).setDepth(d)
+      c.shadow.setPosition(at.x + off, at.y + off * 1.15).setRotation(at.hdg).setScale(k / art).setAlpha(0.55 * Math.max(0.35, 1 - p.alt / 1600)).setDepth(p.alt > 0 ? 15 : idle(p) ? 9 : 11)
       if (this.state.dark > 0.2 && p.mode !== 'gate') {
-        const t = TYPES[p.type], h = (t.span / 2) * k, r = Math.max(1.3 / z, 0.7 * k), ux = Math.cos(p.hdg), uy = Math.sin(p.hdg), back = t.len * 0.12 * k, dot = (x: number, y: number, color: number, q = 1) => { g.fillStyle(color, 0.25); g.fillCircle(x, y, r * 2.6 * q); g.fillStyle(color, 1); g.fillCircle(x, y, r * q) }
-        dot(p.x + uy * h - ux * back, p.y - ux * h - uy * back, 0xff4b3e); dot(p.x - uy * h - ux * back, p.y + ux * h - uy * back, 0x4dff8f); dot(p.x - (ux * t.len * k) / 2, p.y - (uy * t.len * k) / 2, 0xffffff, 0.8)
-        if (p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout') { if ((sim.time * 1.3 + p.id * 0.37) % 1 < 0.12) dot(p.x, p.y, 0xffffff, 1.7); if (p.alt < 700 && p.mode !== 'climb') { const nx = p.x + (ux * t.len * k) / 2, ny = p.y + (uy * t.len * k) / 2, w = 34 * k; g.fillStyle(0xfff3c8, 0.22); g.fillTriangle(nx, ny, nx + ux * w * 2.4 - uy * w * 0.5, ny + uy * w * 2.4 + ux * w * 0.5, nx + ux * w * 2.4 + uy * w * 0.5, ny + uy * w * 2.4 - ux * w * 0.5) } }
+        const t = TYPES[p.type], h = (t.span / 2) * k, r = Math.max(1.3 / z, 0.7 * k), ux = Math.cos(at.hdg), uy = Math.sin(at.hdg), back = t.len * 0.12 * k, dot = (x: number, y: number, color: number, q = 1) => { g.fillStyle(color, 0.25); g.fillCircle(x, y, r * 2.6 * q); g.fillStyle(color, 1); g.fillCircle(x, y, r * q) }
+        dot(at.x + uy * h - ux * back, at.y - ux * h - uy * back, 0xff4b3e); dot(at.x - uy * h - ux * back, at.y + ux * h - uy * back, 0x4dff8f); dot(at.x - (ux * t.len * k) / 2, at.y - (uy * t.len * k) / 2, 0xffffff, 0.8)
+        if (p.alt > 0 || p.mode === 'takeoff' || p.mode === 'rollout') { if ((sim.time * 1.3 + p.id * 0.37) % 1 < 0.12) dot(at.x, at.y, 0xffffff, 1.7); if (p.alt < 700 && p.mode !== 'climb') { const nx = at.x + (ux * t.len * k) / 2, ny = at.y + (uy * t.len * k) / 2, w = 34 * k; g.fillStyle(0xfff3c8, 0.22); g.fillTriangle(nx, ny, nx + ux * w * 2.4 - uy * w * 0.5, ny + uy * w * 2.4 + ux * w * 0.5, nx + ux * w * 2.4 + uy * w * 0.5, ny + uy * w * 2.4 - ux * w * 0.5) } }
       }
     }
     this.lastZoom = z
-    for (const [id, c] of this.craft) if (!seen.has(id)) { this.grown.delete(id); this.craft.delete(id); const both = [c.img, c.shadow]; this.tweens.add({ targets: both, alpha: 0, duration: 700, onComplete: () => both.forEach((o) => o.destroy()) }) }
+    for (const [id, c] of this.craft) if (!known.has(id)) { this.grown.delete(id); this.craft.delete(id); const both = [c.img, c.shadow]; this.tweens.add({ targets: both, alpha: 0, duration: 700, onComplete: () => both.forEach((o) => o.destroy()) }) }
   }
 
   update(_: number, ms: number) {
@@ -131,7 +134,7 @@ export class AirfieldScene extends Phaser.Scene {
       c.img.setVisible(on); c.lamp.setVisible(on && s.dark > 0.25)
       if (on) { const r = Math.atan2(uy * c.dir, ux * c.dir); c.img.setPosition(x, y).setRotation(r).setTint(tint); if (c.lamp.visible) c.lamp.setPosition(x + ux * c.dir * 3.2, y + uy * c.dir * 3.2).setRotation(r).setAlpha(s.dark) }
     }
-    this.works(); this.aircraft(tint)
+    const lit = Math.round(255 - 45 * s.dark); this.works(); this.aircraft(Phaser.Display.Color.GetColor(lit, lit, Math.min(255, lit + 8)), ms)
     this.precipitation(dt)
   }
 
@@ -150,6 +153,14 @@ export class AirfieldScene extends Phaser.Scene {
 }
 
 function halve(src: HTMLCanvasElement) { const c = document.createElement('canvas'); c.width = Math.ceil(src.width / 2); c.height = Math.ceil(src.height / 2); const g = c.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, src.width / 2, src.height / 2); return c }
-function silhouette(src: HTMLCanvasElement) { const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const g = c.getContext('2d')!; g.drawImage(src, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#0a1218'; g.fillRect(0, 0, c.width, c.height); return c }
-/** A thin dark rim. Each size of the artwork (`n` halvings) gets its own: about a pixel and a half up close, fainter and finer on tiny aircraft so it does not swallow them. */
-function outlined(src: HTMLCanvasElement, n = 0) { const m = 3, rim = [1.5, 1.5, 1.3, 1, 0.7, 0.5][n], c = document.createElement('canvas'), dark = silhouette(src); c.width = src.width + m * 2; c.height = src.height + m * 2; const g = c.getContext('2d')!; g.globalAlpha = n > 2 ? 0.16 : 1; for (let i = 0; i < 12; i++) g.drawImage(dark, m + Math.cos((i * Math.PI) / 6) * rim, m + Math.sin((i * Math.PI) / 6) * rim); g.globalAlpha = 1; g.drawImage(src, m, m); if (n > 2) g.drawImage(src, m, m); return c }
+/** Parked with nothing to ask of the player. */
+function idle(p: Plane) { return p.mode === 'gate' && !p.ready }
+function silhouette(src: HTMLCanvasElement, color = '#0a1218') { const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const g = c.getContext('2d')!; g.drawImage(src, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height); return c }
+/** A rim that lifts the aircraft off the ground. Close up it is thin and dark. On the smaller copies of the artwork (`n` halvings), seen from far out, a bright rim inside a dark edge keeps the shape clear. */
+function outlined(src: HTMLCanvasElement, n = 0) {
+  const m = 4, c = document.createElement('canvas'); c.width = src.width + m * 2; c.height = src.height + m * 2
+  const g = c.getContext('2d')!, ring = (img: HTMLCanvasElement, r: number, alpha: number) => { g.globalAlpha = alpha; for (let i = 0; i < 12; i++) g.drawImage(img, m + Math.cos((i * Math.PI) / 6) * r, m + Math.sin((i * Math.PI) / 6) * r); g.globalAlpha = 1 }
+  const bright = [0, 0, 0.9, 0.8, 0.7, 0.6][n]
+  ring(silhouette(src), bright ? bright + 1 : 1.5, bright ? 0.5 : 1); if (bright) ring(silhouette(src, '#ffffff'), bright, 0.6)
+  g.drawImage(src, m, m); if (n > 2) g.drawImage(src, m, m); return c
+}
