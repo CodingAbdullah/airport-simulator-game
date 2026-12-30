@@ -6,7 +6,7 @@ The airport is the real one, seen from above on aerial photos, with its five run
 
 Built with Next.js 16.5, Phaser 4 and TypeScript.
 
-**Contents:** [Run it](#run-it) · [How to play](#how-to-play) · [Controls](#controls) · [Scoring](#scoring) · [Shifts](#shifts) · [Airfield and runways](#airfield-and-runways) · [Weather, wind and forecasts](#weather-wind-and-forecasts) · [Seasons and time of day](#seasons-and-time-of-day) · [Closures](#closures) · [Radar and approaches](#radar-and-approaches) · [Airlines](#airlines) · [Aircraft](#aircraft) · [Music and sound](#music-and-sound) · [Where things are](#where-things-are) · [Data](#data)
+**Contents:** [Run it](#run-it) · [How to play](#how-to-play) · [Controls](#controls) · [Scoring](#scoring) · [Shifts](#shifts) · [Airfield and runways](#airfield-and-runways) · [Weather, wind and forecasts](#weather-wind-and-forecasts) · [Seasons and time of day](#seasons-and-time-of-day) · [Closures](#closures) · [Radar and approaches](#radar-and-approaches) · [Airlines](#airlines) · [Aircraft](#aircraft) · [Music and sound](#music-and-sound) · [Where things are](#where-things-are) · [Data](#data) · [Licence](#licence)
 
 ## Run it
 
@@ -216,3 +216,7 @@ Private fan project, not affiliated with Toronto Pearson or any airline. Not for
 
 ## Ground photos
 `public/map/*.webp` is stitched by `scripts/ground/` from public aerial imagery: Region of Peel and City of Mississauga (2020 to 2022), City of Toronto, and Sentinel-2 cloudless 2020 by EOX (contains modified Copernicus Sentinel data 2020). Parked aircraft were painted out and the four seasons are recoloured from the same photos. The raw tiles are not included.
+
+## Licence
+
+The [MIT licence](LICENSE) covers only this project's own code. It does not cover the aerial photos in `public/map/`, the airport, road and weather data, or airline names and colours. Those belong to their owners and keep their own terms, including the GPL for the X-Plane and FlightGear data. The sources are listed under [Data](#data) and [Ground photos](#ground-photos).
