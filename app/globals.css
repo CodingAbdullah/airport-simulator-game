@@ -11,6 +11,10 @@ header p { margin: 0; color: var(--dim) }
 header b { color: var(--ink) }
 .use { margin-left: auto }
 .use b { color: var(--sign); margin-right: 12px }
+/* the GitHub logo keeps the top right corner of the bar however the rest wraps */
+header { --mark: 28px; position: relative; padding-right: calc(var(--mark) + 32px) !important }
+.repo { position: absolute; right: 10px; top: 3px; display: grid; place-items: center; width: calc(var(--mark) + 12px); height: calc(var(--mark) + 12px); border-radius: 50%; color: var(--ink) }
+.repo svg { width: var(--mark); height: var(--mark); fill: currentColor } .repo:hover { color: var(--sign) }
 /* selected text would turn a drag on the map into a drag of that text */
 header, .map, .strips, .card { user-select: none; -webkit-user-select: none }
 .map { position: relative; overflow: hidden; touch-action: none; cursor: grab; background: #5d6b4c }
@@ -104,7 +108,7 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
 @media (min-width: 1081px) {
   main { display: block; position: relative; overflow: hidden }
   .map { position: absolute; inset: 0 }
-  header { position: absolute; z-index: 3; left: 0; right: 0; top: 0; background: #0d171ed9; padding: 7px 14px 6px !important }
+  header { position: absolute; z-index: 3; left: 0; right: 0; top: 0; background: #0d171ed9; padding: 7px calc(var(--mark) + 32px) 6px 14px !important }
   aside { position: absolute; z-index: 2; background: #0d171ecc; border-radius: 7px; max-height: calc(100% - var(--head, 56px) - 14px); padding: 0 11px 8px; scrollbar-width: thin }
   .right { right: 10px; top: calc(var(--head, 56px) + 6px); width: 268px }
   section { padding: 9px 0 10px } h2 { font-size: 15px }
@@ -124,6 +128,7 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
   main { grid: auto minmax(0, 1fr) / minmax(0, 1fr) 300px } .scope { --size: 138px } .air { display: none } .zoom { width: 200px; flex-wrap: wrap }
 }
 @media (max-width: 820px) {
+  header { --mark: 24px } .repo { right: 4px; width: 44px; height: 44px; top: 0 }
   main { display: flex; flex-direction: column; height: auto; min-height: 100dvh }
   header { gap: 0 14px; padding: 8px 12px 6px; font-size: 14px } h1 { font-size: 18px } .use { margin-left: 0 }
   .map { height: 68dvh; flex: none; position: sticky; top: 0; order: 1; z-index: 2 } .veil .menu { padding: 12px 14px } .menu ul { display: none } .menu h2 { font-size: 24px }
@@ -132,5 +137,8 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
   #flight-card { scroll-margin-top: calc(68dvh + 4px) }
   .zoom { left: 10px; bottom: 10px; gap: 4px } .zoom button { padding: 4px 8px } .zoom .fit { font-size: 13px }
 }
+/* on phones only the first two lines of the bar make room for the logo, so it costs no extra line */
+@media (max-width: 400px) { header { padding-right: 12px !important } h1 { flex: 1 0 100%; padding-right: 40px } header p:nth-of-type(2), header p:nth-of-type(3) { margin-right: 36px } }
 @media (max-width: 480px) { .scope { --size: 80px; gap: 8px } .zoom { width: 176px } .zoom button { padding: 4px 6px } }
+@media (min-width: 2200px) { header { --mark: 34px } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
